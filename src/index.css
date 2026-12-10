@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --navy-950: #071426;
+    --navy-900: #0b1f3a;
+    --navy-800: #132d54;
+    --navy-700: #1d4073;
+    --gold-500: #d4af37;
+    --gold-600: #b8921f;
+    --gold-100: #fef8e2;
+  }
+
+  body {
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+.bg-navy-950 { background-color: #071426; }
+.bg-navy-900 { background-color: #0b1f3a; }
+.bg-navy-800 { background-color: #132d54; }
+.text-navy-900 { color: #0b1f3a; }
+.text-navy-800 { color: #132d54; }
+.border-navy-800 { border-color: #132d54; }
+.border-navy-900 { border-color: #0b1f3a; }
+.bg-gold-500 { background-color: #d4af37; }
+.bg-gold-600 { background-color: #b8921f; }
+.bg-gold-100 { background-color: #fef8e2; }
+.text-gold-400 { color: #e8c65b; }
+.text-gold-500 { color: #d4af37; }
+.text-gold-600 { color: #b8921f; }
+.border-gold-500 { border-color: #d4af37; }
+
+/* Pure hex styling for html2canvas compatibility inside exported documents */
+.printable-doc {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+.printable-doc table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+  }
+
+  .printable-doc {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+}
+
+.print-only {
+  display: none;
+}
