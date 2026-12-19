@@ -1,26 +1,22 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
+  AlertTriangle,
   BarChart3,
-  BookOpen,
   Boxes,
-  ClipboardList,
-  CreditCard,
-  History,
+  Calculator,
   LayoutDashboard,
   LogOut,
   Menu,
-  Package,
   Receipt,
   Settings,
-  ShoppingCart,
-  Tag,
-  Users,
   Wallet,
+  Banknote,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { OilDropLogo } from './OilDropLogo';
+import { SimpleCalculator } from './SimpleCalculator';
 
 interface NavItem {
   to: string;
@@ -31,42 +27,37 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/sales', label: 'Sales & Billing', icon: Receipt },
-  { to: '/purchases', label: 'Purchases', icon: ShoppingCart, ownerOnly: true },
-  { to: '/products', label: 'Products & Units', icon: Package },
-  { to: '/inventory', label: 'Stock Inventory', icon: Boxes },
-  { to: '/rate-list', label: 'Rate List', icon: Tag },
-  { to: '/customers', label: 'Customers', icon: Users },
-  { to: '/suppliers', label: 'Suppliers', icon: ClipboardList, ownerOnly: true },
-  { to: '/ledgers', label: 'Ledgers', icon: BookOpen, ownerOnly: true },
-  { to: '/payments', label: 'Payments & Receipts', icon: CreditCard, ownerOnly: true },
-  { to: '/cash-book', label: 'Cash Book & Expenses', icon: Wallet, ownerOnly: true },
+  { to: '/inventory', label: 'Inventory', icon: Boxes },
+  { to: '/sales', label: 'Sales', icon: Receipt },
+  { to: '/cash-credit', label: 'Cash & Credit', icon: Banknote },
+  { to: '/expenses', label: 'Expenses', icon: Wallet },
+  { to: '/demand', label: 'Demand', icon: AlertTriangle },
   { to: '/reports', label: 'Reports', icon: BarChart3, ownerOnly: true },
-  { to: '/audit-history', label: 'Edit History', icon: History, ownerOnly: true },
-  { to: '/settings', label: 'Business Settings', icon: Settings, ownerOnly: true },
+  { to: '/settings', label: 'Settings', icon: Settings, ownerOnly: true },
 ];
 
 export const AppLayout: React.FC = () => {
   const { shop, logoUrl, membership, isOwner, user, signOut } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [calcOpen, setCalcOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => !item.ownerOnly || isOwner);
   const mobileBottomNav = visibleNav.filter((item) =>
-    ['/', '/sales', '/inventory', '/rate-list'].includes(item.to)
+    ['/', '/inventory', '/sales', '/cash-credit'].includes(item.to)
   );
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50">
       {/* Desktop Sidebar */}
-      <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-navy-900 text-white border-r border-navy-800">
+      <aside className="no-print hidden lg:flex lg:w-60 lg:flex-col lg:fixed lg:inset-y-0 bg-navy-900 text-white border-r border-navy-800">
         <div className="px-5 py-4 border-b border-navy-800 flex items-center gap-3">
-          <OilDropLogo size={42} logoUrl={logoUrl} />
+          <OilDropLogo size={40} logoUrl={logoUrl} />
           <div className="min-w-0">
             <div className="text-sm font-extrabold text-white truncate">
               {shop?.name || 'S A & Sons Lubricants'}
             </div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-gold-400">
-              {membership?.role === 'owner' ? 'Owner Console' : 'Staff Access'}
+              {membership?.role === 'owner' ? 'Owner' : 'Staff'}
             </div>
           </div>
         </div>
@@ -80,7 +71,7 @@ export const AppLayout: React.FC = () => {
                 to={item.to}
                 end={item.to === '/'}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+                  `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition ${
                     isActive
                       ? 'bg-gold-500 text-navy-950 font-semibold shadow-sm'
                       : 'text-slate-200 hover:bg-navy-800 hover:text-white'
@@ -94,8 +85,16 @@ export const AppLayout: React.FC = () => {
           })}
         </nav>
 
-        <div className="p-3 border-t border-navy-800 bg-navy-950/60">
-          <div className="px-2 pb-2">
+        <div className="p-3 border-t border-navy-800 bg-navy-950/60 space-y-2">
+          <button
+            type="button"
+            onClick={() => setCalcOpen((prev) => !prev)}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold bg-gold-500/15 hover:bg-gold-500/25 text-gold-300 border border-gold-500/30 transition cursor-pointer"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            Calculator
+          </button>
+          <div className="px-2">
             <div className="text-xs font-medium text-slate-200 truncate">
               {membership?.full_name || user?.email}
             </div>
@@ -125,14 +124,24 @@ export const AppLayout: React.FC = () => {
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          aria-label="Open navigation menu"
-          onClick={() => setMobileMenuOpen(true)}
-          className="p-2 rounded-lg bg-navy-800 text-gold-400 hover:bg-navy-700 cursor-pointer"
-        >
-          <Menu className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Open calculator"
+            onClick={() => setCalcOpen((prev) => !prev)}
+            className="p-2 rounded-lg bg-navy-800 text-gold-400 hover:bg-navy-700 cursor-pointer"
+          >
+            <Calculator className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => setMobileMenuOpen(true)}
+            className="p-2 rounded-lg bg-navy-800 text-gold-400 hover:bg-navy-700 cursor-pointer"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        </div>
       </header>
 
       {/* Mobile Slide-Over Drawer */}
@@ -198,7 +207,7 @@ export const AppLayout: React.FC = () => {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 lg:pl-64 pb-20 lg:pb-8">
+      <main className="flex-1 lg:pl-60 pb-20 lg:pb-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
           <Outlet />
         </div>
@@ -233,6 +242,9 @@ export const AppLayout: React.FC = () => {
           <span>More</span>
         </button>
       </nav>
+
+      {/* Global Simple Calculator */}
+      <SimpleCalculator open={calcOpen} onClose={() => setCalcOpen(false)} />
     </div>
   );
 };

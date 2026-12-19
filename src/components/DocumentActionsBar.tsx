@@ -3,6 +3,7 @@ import { FileDown, ImageDown, MessageCircle, Printer, X } from 'lucide-react';
 import {
   buildWhatsAppShareUrl,
   exportElementToImage,
+  exportElementToImageBlob,
   exportElementToPdf,
   normalizeWhatsAppDigits,
 } from '../lib/exportUtils';
@@ -78,6 +79,36 @@ export const DocumentActionsBar: React.FC<DocumentActionsBarProps> = ({
     }
     setErrorMsg(null);
     setWaModalOpen(false);
+
+    if (targetRef.current) {
+      try {
+        const blob = await exportElementToImageBlob(targetRef.current);
+        if (blob) {
+          const pngName = fileName.endsWith('.png') ? fileName : `${fileName}.png`;
+          const file = new File([blob], pngName, { type: 'image/png' });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              files: [file],
+              title: pngName,
+              text: whatsAppMessage,
+            });
+            return;
+          }
+          // Fallback: download the bill image so user can attach it in WhatsApp chat
+          const urlObj = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = urlObj;
+          link.download = pngName;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(urlObj);
+        }
+      } catch {
+        // Ignore share cancellation and proceed to WhatsApp link
+      }
+    }
+
     const url = buildWhatsAppShareUrl(digits, whatsAppMessage);
     window.open(url, '_blank', 'noopener,noreferrer');
   };

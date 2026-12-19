@@ -29,26 +29,95 @@ export function buildWhatsAppShareUrl(rawPhone: string | null | undefined, messa
   return `https://wa.me/?text=${encoded}`;
 }
 
+let sharedColorCtx: CanvasRenderingContext2D | null = null;
+
+function getColorCtx(): CanvasRenderingContext2D | null {
+  if (sharedColorCtx) return sharedColorCtx;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  sharedColorCtx = canvas.getContext('2d', { willReadFrequently: true });
+  return sharedColorCtx;
+}
+
 /**
- * Converts CSS oklch/oklab/color() values into standard rgb(...) using a 1x1 canvas
- * so html2canvas v1.4.1 never fails on Tailwind v4 modern CSS color functions.
+ * Converts CSS oklch/oklab/color()/color-mix() values into standard rgb(...) or rgba(...)
+ * by rasterizing onto a 1x1 canvas so html2canvas v1.4.1 renders exact Tailwind v4 colors.
  */
 function resolveColorToHexOrRgb(cssColor: string, fallback = '#0f172a'): string {
-  if (!cssColor || (!cssColor.includes('oklch') && !cssColor.includes('oklab') && !cssColor.includes('color('))) {
+  if (
+    !cssColor ||
+    (!cssColor.includes('oklch') &&
+      !cssColor.includes('oklab') &&
+      !cssColor.includes('color(') &&
+      !cssColor.includes('color-mix('))
+  ) {
     return cssColor;
   }
   try {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = 1;
-    const ctx = canvas.getContext('2d');
+    const ctx = getColorCtx();
     if (!ctx) return fallback;
-    ctx.fillStyle = fallback;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#010203';
     ctx.fillStyle = cssColor;
-    return ctx.fillStyle || fallback;
+    if (ctx.fillStyle === '#010203') {
+      return fallback;
+    }
+    ctx.fillRect(0, 0, 1, 1);
+    const data = ctx.getImageData(0, 0, 1, 1).data;
+    const r = data[0];
+    const g = data[1];
+    const b = data[2];
+    const a = data[3];
+    if (a === 0) return 'transparent';
+    if (a === 255) return `rgb(${r}, ${g}, ${b})`;
+    return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Replaces all occurrences of unsupported CSS color functions (including nested parentheses)
+ * in a CSS string with canvas-resolved rgb/hex equivalents.
+ */
+function sanitizeCssColors(cssText: string): string {
+  const targets = ['oklch(', 'oklab(', 'color-mix(', 'color('];
+  let result = cssText;
+
+  for (const fnPrefix of targets) {
+    let searchFrom = 0;
+    while (true) {
+      const idx = result.indexOf(fnPrefix, searchFrom);
+      if (idx === -1) break;
+
+      let depth = 0;
+      let endIdx = -1;
+      for (let i = idx + fnPrefix.length - 1; i < result.length; i++) {
+        if (result[i] === '(') depth++;
+        else if (result[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            endIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (endIdx === -1) {
+        searchFrom = idx + fnPrefix.length;
+        continue;
+      }
+
+      const expr = result.slice(idx, endIdx + 1);
+      const replacement = resolveColorToHexOrRgb(expr, '#0f172a');
+      result = result.slice(0, idx) + replacement + result.slice(endIdx + 1);
+      searchFrom = idx + replacement.length;
+    }
+  }
+
+  return result;
 }
 
 async function captureElementCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
@@ -58,28 +127,63 @@ async function captureElementCanvas(element: HTMLElement): Promise<HTMLCanvasEle
     backgroundColor: '#ffffff',
     logging: false,
     onclone: (clonedDoc) => {
-      // Replace modern oklch/oklab values in cloned style tags and computed inline styles
-      const styles = clonedDoc.querySelectorAll('style');
-      styles.forEach((styleEl) => {
-        if (styleEl.textContent && (styleEl.textContent.includes('oklch') || styleEl.textContent.includes('oklab'))) {
-          styleEl.textContent = styleEl.textContent.replace(/oklch\([^)]*\)|oklab\([^)]*\)/g, (match) =>
-            resolveColorToHexOrRgb(match, '#0f172a')
-          );
+      // 1. Extract and sanitize ALL stylesheets (both <link rel="stylesheet"> and <style>)
+      const sanitizedRules: string[] = [];
+      const sheets = Array.from(clonedDoc.styleSheets);
+      for (const sheet of sheets) {
+        try {
+          const rules = Array.from(sheet.cssRules || []);
+          const rawCss = rules.map((r) => r.cssText).join('\n');
+          if (rawCss) {
+            sanitizedRules.push(sanitizeCssColors(rawCss));
+          }
+          sheet.disabled = true;
+        } catch {
+          // Cross-origin stylesheet cannot be read via cssRules; skip safely
         }
-      });
+      }
+
+      // Remove original <style> and <link rel="stylesheet"> so html2canvas never parses raw oklch
+      clonedDoc
+        .querySelectorAll('style, link[rel="stylesheet"]')
+        .forEach((node) => node.remove());
+
+      if (sanitizedRules.length > 0) {
+        const cleanStyle = clonedDoc.createElement('style');
+        cleanStyle.textContent = sanitizedRules.join('\n');
+        clonedDoc.head.appendChild(cleanStyle);
+      }
+
+      // 2. Also sanitize computed inline styles on every element in the cloned document
+      const colorProps = [
+        'color',
+        'backgroundColor',
+        'borderTopColor',
+        'borderRightColor',
+        'borderBottomColor',
+        'borderLeftColor',
+        'outlineColor',
+        'textDecorationColor',
+        'fill',
+        'stroke',
+      ] as const;
 
       const allEls = clonedDoc.querySelectorAll<HTMLElement>('*');
       allEls.forEach((node) => {
         const cs = clonedDoc.defaultView?.getComputedStyle(node);
         if (!cs) return;
-        if (cs.color.includes('oklch') || cs.color.includes('oklab')) {
-          node.style.color = resolveColorToHexOrRgb(cs.color, '#0f172a');
-        }
-        if (cs.backgroundColor.includes('oklch') || cs.backgroundColor.includes('oklab')) {
-          node.style.backgroundColor = resolveColorToHexOrRgb(cs.backgroundColor, 'transparent');
-        }
-        if (cs.borderColor.includes('oklch') || cs.borderColor.includes('oklab')) {
-          node.style.borderColor = resolveColorToHexOrRgb(cs.borderColor, '#e2e8f0');
+        for (const prop of colorProps) {
+          const val = cs[prop];
+          if (
+            val &&
+            (val.includes('oklch') ||
+              val.includes('oklab') ||
+              val.includes('color(') ||
+              val.includes('color-mix('))
+          ) {
+            const fallback = prop === 'backgroundColor' ? 'transparent' : '#0f172a';
+            node.style[prop] = resolveColorToHexOrRgb(val, fallback);
+          }
         }
       });
     },
@@ -125,4 +229,9 @@ export async function exportElementToImage(element: HTMLElement, fileName: strin
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+export async function exportElementToImageBlob(element: HTMLElement): Promise<Blob | null> {
+  const canvas = await captureElementCanvas(element);
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
 }

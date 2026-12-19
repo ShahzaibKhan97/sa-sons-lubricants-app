@@ -3,18 +3,13 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { OilDropLogo } from './components/OilDropLogo';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { AuditHistoryPage } from './pages/AuditHistoryPage';
 import { BusinessSettingsPage } from './pages/BusinessSettingsPage';
-import { CashBookPage } from './pages/CashBookPage';
+import { CashCreditPage } from './pages/CashCreditPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { DemandPage } from './pages/DemandPage';
+import { ExpensesPage } from './pages/ExpensesPage';
 import { InventoryPage } from './pages/InventoryPage';
-import { LedgersPage } from './pages/LedgersPage';
 import { LoginPage } from './pages/LoginPage';
-import { PartiesPage } from './pages/PartiesPage';
-import { PaymentsPage } from './pages/PaymentsPage';
-import { ProductsPage } from './pages/ProductsPage';
-import { PurchasesPage } from './pages/PurchasesPage';
-import { RateListPage } from './pages/RateListPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SalesPage } from './pages/SalesPage';
 
@@ -69,64 +64,16 @@ const AppRoutes: React.FC = () => {
     <Routes>
       <Route element={<AppLayout />}>
         <Route path="/" element={<DashboardPage />} />
-        <Route path="/products" element={<ProductsPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
-        <Route path="/rate-list" element={<RateListPage />} />
         <Route path="/sales" element={<SalesPage />} />
-        <Route
-          path="/purchases"
-          element={
-            <OwnerRoute>
-              <PurchasesPage />
-            </OwnerRoute>
-          }
-        />
-        <Route path="/customers" element={<PartiesPage mode="customer" />} />
-        <Route
-          path="/suppliers"
-          element={
-            <OwnerRoute>
-              <PartiesPage mode="supplier" />
-            </OwnerRoute>
-          }
-        />
-        <Route
-          path="/ledgers"
-          element={
-            <OwnerRoute>
-              <LedgersPage />
-            </OwnerRoute>
-          }
-        />
-        <Route
-          path="/payments"
-          element={
-            <OwnerRoute>
-              <PaymentsPage />
-            </OwnerRoute>
-          }
-        />
-        <Route
-          path="/cash-book"
-          element={
-            <OwnerRoute>
-              <CashBookPage />
-            </OwnerRoute>
-          }
-        />
+        <Route path="/cash-credit" element={<CashCreditPage />} />
+        <Route path="/expenses" element={<ExpensesPage />} />
+        <Route path="/demand" element={<DemandPage />} />
         <Route
           path="/reports"
           element={
             <OwnerRoute>
               <ReportsPage />
-            </OwnerRoute>
-          }
-        />
-        <Route
-          path="/audit-history"
-          element={
-            <OwnerRoute>
-              <AuditHistoryPage />
             </OwnerRoute>
           }
         />

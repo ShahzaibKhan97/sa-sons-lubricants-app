@@ -643,6 +643,7 @@ export type Database = {
           brand: string | null
           category_id: string | null
           created_at: string | null
+          demand_qty: number
           description: string | null
           id: string
           is_active: boolean
@@ -664,6 +665,7 @@ export type Database = {
           brand?: string | null
           category_id?: string | null
           created_at?: string | null
+          demand_qty?: number
           description?: string | null
           id?: string
           is_active?: boolean
@@ -684,6 +686,7 @@ export type Database = {
           brand?: string | null
           category_id?: string | null
           created_at?: string | null
+          demand_qty?: number
           description?: string | null
           id?: string
           is_active?: boolean
@@ -1217,6 +1220,7 @@ export type Database = {
       }
       transaction_items: {
         Row: {
+          cost_price: number
           created_at: string
           id: string
           line_discount: number
@@ -1229,6 +1233,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          cost_price?: number
           created_at?: string
           id?: string
           line_discount?: number
@@ -1240,6 +1245,7 @@ export type Database = {
           unit_price?: number
         }
         Update: {
+          cost_price?: number
           created_at?: string
           id?: string
           line_discount?: number

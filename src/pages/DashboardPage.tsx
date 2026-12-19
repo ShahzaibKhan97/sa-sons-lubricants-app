@@ -1,377 +1,481 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
+  Banknote,
   Boxes,
   CreditCard,
-  Package,
   PlusCircle,
   Receipt,
   RefreshCw,
-  ShoppingCart,
+  TrendingDown,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
+import { computeProfitSummary } from '../lib/profitUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
 
 type StockRow = Tables<'v_product_stock'>;
 type TxRow = Tables<'business_transactions'>;
+type TxItemRow = Tables<'transaction_items'>;
+type ExpenseRow = Tables<'expenses'>;
 type PaymentRow = Tables<'payments'>;
+type UnitRow = Tables<'units'>;
+type ConversionRow = Tables<'product_unit_conversions'>;
 
 export const DashboardPage: React.FC = () => {
   const { shop, isOwner } = useAuth();
   const [loading, setLoading] = useState(true);
+
   const [products, setProducts] = useState<StockRow[]>([]);
+  const [units, setUnits] = useState<UnitRow[]>([]);
+  const [conversions, setConversions] = useState<ConversionRow[]>([]);
+  const [monthSales, setMonthSales] = useState<TxRow[]>([]);
+  const [monthSaleItems, setMonthSaleItems] = useState<TxItemRow[]>([]);
+  const [monthExpenses, setMonthExpenses] = useState<ExpenseRow[]>([]);
+  const [monthPayments, setMonthPayments] = useState<PaymentRow[]>([]);
+  const [totalRemainingCredit, setTotalRemainingCredit] = useState(0);
+  const [allTimeCashReceived, setAllTimeCashReceived] = useState(0);
   const [recentSales, setRecentSales] = useState<TxRow[]>([]);
-  const [recentPurchases, setRecentPurchases] = useState<TxRow[]>([]);
-  const [recentPayments, setRecentPayments] = useState<PaymentRow[]>([]);
-  const [customerReceivable, setCustomerReceivable] = useState(0);
-  const [supplierPayable, setSupplierPayable] = useState(0);
-  const [todaySalesTotal, setTodaySalesTotal] = useState(0);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const monthStart = `${today.slice(0, 7)}-01`;
 
   const loadDashboard = async () => {
     if (!shop) return;
     setLoading(true);
-    const today = new Date().toISOString().slice(0, 10);
 
-    const [stockRes, salesRes, todaySalesRes] = await Promise.all([
+    const [
+      stockRes,
+      unitRes,
+      convRes,
+      monthSalesRes,
+      monthExpRes,
+      monthPayRes,
+      allSalesRes,
+      allPayRes,
+      ledgerRes,
+      partiesRes,
+      recentRes,
+    ] = await Promise.all([
       supabase
         .from('v_product_stock')
         .select('*')
         .eq('shop_id', shop.id)
         .eq('is_active', true)
         .order('name', { ascending: true }),
+      supabase.from('units').select('*').eq('shop_id', shop.id),
+      supabase.from('product_unit_conversions').select('*').eq('shop_id', shop.id),
       supabase
         .from('business_transactions')
         .select('*')
         .eq('shop_id', shop.id)
         .eq('transaction_type', 'sale')
-        .order('created_at', { ascending: false })
-        .limit(6),
+        .eq('status', 'posted')
+        .gte('transaction_date', monthStart)
+        .lte('transaction_date', today),
+      supabase
+        .from('expenses')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .gte('expense_date', monthStart)
+        .lte('expense_date', today),
+      supabase
+        .from('payments')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .eq('status', 'active')
+        .eq('payment_type', 'received')
+        .gte('payment_date', monthStart)
+        .lte('payment_date', today),
       supabase
         .from('business_transactions')
-        .select('total_amount')
+        .select('bill_type, total_amount, paid_amount')
+        .eq('shop_id', shop.id)
+        .eq('transaction_type', 'sale')
+        .eq('status', 'posted'),
+      supabase
+        .from('payments')
+        .select('amount')
+        .eq('shop_id', shop.id)
+        .eq('status', 'active')
+        .eq('payment_type', 'received'),
+      supabase
+        .from('party_ledger_entries')
+        .select('party_id, debit, credit')
+        .eq('shop_id', shop.id),
+      supabase
+        .from('parties')
+        .select('id, party_type')
+        .eq('shop_id', shop.id)
+        .in('party_type', ['customer', 'both']),
+      supabase
+        .from('business_transactions')
+        .select('*')
         .eq('shop_id', shop.id)
         .eq('transaction_type', 'sale')
         .eq('status', 'posted')
-        .eq('transaction_date', today),
+        .order('transaction_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(6),
     ]);
 
-    setProducts(stockRes.data ?? []);
-    setRecentSales(salesRes.data ?? []);
-    const todaySum = (todaySalesRes.data ?? []).reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
-    setTodaySalesTotal(todaySum);
-
-    if (isOwner) {
-      const [purchasesRes, paymentsRes, ledgerRes, partiesRes] = await Promise.all([
-        supabase
-          .from('business_transactions')
-          .select('*')
-          .eq('shop_id', shop.id)
-          .eq('transaction_type', 'purchase')
-          .order('created_at', { ascending: false })
-          .limit(6),
-        supabase
-          .from('payments')
-          .select('*')
-          .eq('shop_id', shop.id)
-          .eq('status', 'active')
-          .order('created_at', { ascending: false })
-          .limit(6),
-        supabase
-          .from('party_ledger_entries')
-          .select('party_id, debit, credit')
-          .eq('shop_id', shop.id),
-        supabase
-          .from('parties')
-          .select('id, party_type')
-          .eq('shop_id', shop.id),
-      ]);
-
-      setRecentPurchases(purchasesRes.data ?? []);
-      setRecentPayments(paymentsRes.data ?? []);
-
-      // Compute exact customer receivable & supplier payable from actual ledger entries
-      const partyBalanceMap = new Map<string, number>();
-      for (const entry of ledgerRes.data ?? []) {
-        const prev = partyBalanceMap.get(entry.party_id) ?? 0;
-        partyBalanceMap.set(entry.party_id, prev + Number(entry.debit || 0) - Number(entry.credit || 0));
-      }
-
-      let receivable = 0;
-      let payable = 0;
-      for (const p of partiesRes.data ?? []) {
-        const net = partyBalanceMap.get(p.id) ?? 0;
-        if (net > 0 && (p.party_type === 'customer' || p.party_type === 'both')) {
-          receivable += net;
-        } else if (net < 0 && (p.party_type === 'supplier' || p.party_type === 'both')) {
-          payable += Math.abs(net);
-        }
-      }
-      setCustomerReceivable(receivable);
-      setSupplierPayable(payable);
+    const mSales = monthSalesRes.data ?? [];
+    let mItems: TxItemRow[] = [];
+    if (mSales.length > 0) {
+      const { data: itemRows } = await supabase
+        .from('transaction_items')
+        .select('*')
+        .in(
+          'transaction_id',
+          mSales.map((s) => s.id)
+        );
+      mItems = itemRows ?? [];
     }
 
+    // Remaining customer credit from ledger entries
+    const partyBalances = new Map<string, number>();
+    for (const entry of ledgerRes.data ?? []) {
+      partyBalances.set(
+        entry.party_id,
+        (partyBalances.get(entry.party_id) ?? 0) + Number(entry.debit || 0) - Number(entry.credit || 0)
+      );
+    }
+    let remCredit = 0;
+    for (const p of partiesRes.data ?? []) {
+      const bal = partyBalances.get(p.id) ?? 0;
+      if (bal > 0) remCredit += bal;
+    }
+
+    // All-time cash received (cash sales + credit payments received)
+    const cashFromAllSales = (allSalesRes.data ?? []).reduce((sum, s) => {
+      const paid = Number(s.paid_amount || 0);
+      if (s.bill_type === 'cash') {
+        return sum + (paid > 0 ? paid : Number(s.total_amount || 0));
+      }
+      return sum + paid;
+    }, 0);
+    const cashFromAllPayments = (allPayRes.data ?? []).reduce(
+      (sum, p) => sum + Number(p.amount || 0),
+      0
+    );
+
+    setProducts(stockRes.data ?? []);
+    setUnits(unitRes.data ?? []);
+    setConversions(convRes.data ?? []);
+    setMonthSales(mSales);
+    setMonthSaleItems(mItems);
+    setMonthExpenses(monthExpRes.data ?? []);
+    setMonthPayments(monthPayRes.data ?? []);
+    setTotalRemainingCredit(remCredit);
+    setAllTimeCashReceived(cashFromAllSales + cashFromAllPayments);
+    setRecentSales(recentRes.data ?? []);
     setLoading(false);
   };
 
   useEffect(() => {
     void loadDashboard();
-  }, [shop?.id, isOwner]);
+  }, [shop?.id]);
+
+  const todaySummary = useMemo(() => {
+    const tSales = monthSales.filter((s) => s.transaction_date === today);
+    const tIds = new Set(tSales.map((s) => s.id));
+    const tItems = monthSaleItems.filter((i) => tIds.has(i.transaction_id));
+    const tExp = monthExpenses.filter((e) => e.expense_date === today);
+    const tPay = monthPayments.filter((p) => p.payment_date === today);
+    return computeProfitSummary({
+      sales: tSales,
+      saleItems: tItems,
+      expenses: tExp,
+      creditPayments: tPay,
+      products,
+      units,
+      conversions,
+    });
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, today]);
+
+  const monthSummary = useMemo(() => {
+    return computeProfitSummary({
+      sales: monthSales,
+      saleItems: monthSaleItems,
+      expenses: monthExpenses,
+      creditPayments: monthPayments,
+      products,
+      units,
+      conversions,
+    });
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions]);
 
   const outOfStockProducts = products.filter((p) => p.is_out_of_stock);
   const lowStockProducts = products.filter((p) => !p.is_out_of_stock && p.is_low_stock);
   const inStockCount = products.filter((p) => !p.is_out_of_stock).length;
+  const alertProducts = [...outOfStockProducts, ...lowStockProducts];
 
   return (
     <div className="space-y-6">
+      {/* Header & Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-navy-900">Business Dashboard</h1>
+          <h1 className="text-2xl font-bold text-navy-900">Dashboard</h1>
           <p className="text-sm text-slate-600">
-            Live operational summary for {shop?.name || 'S A & Sons Lubricants'}
+            Daily &amp; monthly overview for {shop?.name || 'S A & Sons Lubricants'}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Link
             to="/sales"
-            className="inline-flex items-center gap-1.5 bg-navy-900 hover:bg-navy-800 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-lg transition"
+            className="inline-flex items-center gap-1.5 bg-navy-900 hover:bg-navy-800 text-white text-sm font-semibold px-4 py-2 rounded-lg transition"
           >
             <PlusCircle className="w-4 h-4 text-gold-400" />
-            New Sale Bill
+            New Sale
           </Link>
-          {isOwner && (
-            <Link
-              to="/purchases"
-              className="inline-flex items-center gap-1.5 bg-gold-500 hover:bg-gold-600 text-navy-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-lg transition"
-            >
-              <ShoppingCart className="w-4 h-4" />
-              New Purchase
-            </Link>
-          )}
+          <Link
+            to="/expenses"
+            className="inline-flex items-center gap-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold px-3.5 py-2 rounded-lg transition"
+          >
+            <Wallet className="w-4 h-4 text-amber-600" />
+            Add Expense
+          </Link>
+          <Link
+            to="/cash-credit"
+            className="inline-flex items-center gap-1.5 bg-gold-500 hover:bg-gold-600 text-navy-950 text-sm font-semibold px-3.5 py-2 rounded-lg transition"
+          >
+            <Banknote className="w-4 h-4" />
+            Receive Credit
+          </Link>
           <button
             type="button"
             onClick={() => void loadDashboard()}
-            className="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium px-3 py-2 rounded-lg cursor-pointer"
+            className="inline-flex items-center gap-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-medium px-3 py-2 rounded-lg cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
           </button>
         </div>
       </div>
 
-      {/* KPI Cards (100% live DB records) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Total Products</span>
-            <Package className="w-4 h-4 text-navy-800" />
+      {/* Today's Key Metrics */}
+      <div>
+        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
+          Today ({formatDateDisplay(today)})
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+              <span>Today&apos;s Total Sales</span>
+              <Receipt className="w-4 h-4 text-navy-700" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-navy-900">
+              {formatCurrency(todaySummary.totalSales)}
+            </div>
+            <div className="mt-1 text-xs text-slate-500 flex items-center gap-3">
+              <span>Cash: <strong className="text-emerald-700">{formatCurrency(todaySummary.cashSales)}</strong></span>
+              <span>Credit: <strong className="text-amber-700">{formatCurrency(todaySummary.creditSales)}</strong></span>
+            </div>
           </div>
-          <div className="text-2xl font-extrabold text-navy-900 mt-1">{products.length}</div>
-          <div className="text-xs text-emerald-700 mt-1">{inStockCount} available in stock</div>
-        </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Low / Out of Stock</span>
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+              <span>Today&apos;s Expenses</span>
+              <TrendingDown className="w-4 h-4 text-red-600" />
+            </div>
+            <div className="mt-2 text-2xl font-bold text-red-700">
+              {formatCurrency(todaySummary.expenses)}
+            </div>
+            <div className="mt-1 text-xs text-slate-500">
+              Deducted from today&apos;s profit
+            </div>
           </div>
-          <div className="text-2xl font-extrabold text-navy-900 mt-1">
-            {outOfStockProducts.length + lowStockProducts.length}
-          </div>
-          <div className="text-xs mt-1 flex gap-2">
-            <span className="text-red-600 font-semibold">{outOfStockProducts.length} OUT OF STOCK</span>
-            <span className="text-amber-600">{lowStockProducts.length} Low</span>
-          </div>
-        </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Today&apos;s Posted Sales</span>
-            <TrendingUp className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-extrabold text-navy-900 mt-1">
-            {formatCurrency(todaySalesTotal)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">From posted bills today</div>
-        </div>
+          {isOwner && (
+            <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+                <span>Today&apos;s Net Profit</span>
+                <TrendingUp className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div
+                className={`mt-2 text-2xl font-bold ${
+                  todaySummary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {formatCurrency(todaySummary.netProfit)}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                Cost: {formatCurrency(todaySummary.cogs)}
+              </div>
+            </div>
+          )}
 
-        {isOwner ? (
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>Party Balances</span>
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-500 uppercase">
+              <span>Cash &amp; Credit</span>
               <CreditCard className="w-4 h-4 text-gold-600" />
             </div>
-            <div className="mt-1 space-y-0.5">
-              <div className="text-sm font-bold text-emerald-700 flex items-center gap-1">
-                <ArrowDownLeft className="w-3.5 h-3.5" />
-                Receivable: {formatCurrency(customerReceivable)}
-              </div>
-              <div className="text-sm font-bold text-red-700 flex items-center gap-1">
-                <ArrowUpRight className="w-3.5 h-3.5" />
-                Payable: {formatCurrency(supplierPayable)}
-              </div>
+            <div className="mt-2 text-lg font-bold text-emerald-700">
+              Cash: {formatCurrency(allTimeCashReceived)}
+            </div>
+            <div className="mt-1 text-sm font-semibold text-amber-700">
+              Credit Due: {formatCurrency(totalRemainingCredit)}
             </div>
           </div>
-        ) : (
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>Stock Status</span>
-              <Boxes className="w-4 h-4 text-navy-800" />
-            </div>
-            <div className="text-2xl font-extrabold text-emerald-700 mt-1">{inStockCount}</div>
-            <div className="text-xs text-slate-500 mt-1">Products ready for sale</div>
-          </div>
-        )}
-      </div>
-
-      {/* Stock Alerts & Recent Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Out-of-Stock & Low-Stock Alerts */}
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-base font-bold text-navy-900 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
-              Inventory Alerts
-            </h2>
-            <Link to="/inventory" className="text-xs font-semibold text-navy-800 hover:underline">
-              View Inventory
-            </Link>
-          </div>
-          {outOfStockProducts.length === 0 && lowStockProducts.length === 0 ? (
-            <p className="text-sm text-slate-500 py-4">
-              {products.length === 0
-                ? 'No products added yet. Add products under Products & Units.'
-                : 'All active products are sufficiently stocked.'}
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-              {[...outOfStockProducts, ...lowStockProducts].slice(0, 10).map((item) => (
-                <div key={item.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-800 truncate">{item.name}</div>
-                    <div className="text-xs text-slate-500">
-                      Min: {formatNumber(item.minimum_stock)} {item.base_unit_short_name || item.base_unit_name || ''}
-                    </div>
-                  </div>
-                  {item.is_out_of_stock ? (
-                    <span className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-700 border border-red-200">
-                      OUT OF STOCK
-                    </span>
-                  ) : (
-                    <span className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
-                      Low: {formatNumber(item.current_stock)} {item.base_unit_short_name || ''}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Recent Sales */}
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-base font-bold text-navy-900 flex items-center gap-2">
-              <Receipt className="w-4 h-4 text-gold-600" />
-              Recent Sales
-            </h2>
-            <Link to="/sales" className="text-xs font-semibold text-navy-800 hover:underline">
-              All Sales
-            </Link>
-          </div>
-          {recentSales.length === 0 ? (
-            <p className="text-sm text-slate-500 py-4">No sales bills recorded yet.</p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {recentSales.map((tx) => (
-                <div key={tx.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-navy-900">{tx.invoice_number}</div>
-                    <div className="text-xs text-slate-500">
-                      {formatDateDisplay(tx.transaction_date)} · {tx.bill_type.toUpperCase()} · {tx.status}
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-sm font-bold text-slate-900">{formatCurrency(tx.total_amount)}</div>
-                    <div className="text-xs text-slate-500">Paid: {formatCurrency(tx.paid_amount)}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Owner-Only Recent Purchases & Payments */}
+      {/* Monthly Profit Report Summary (Owner) */}
       {isOwner && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-bold text-navy-900">Recent Purchases</h2>
-              <Link to="/purchases" className="text-xs font-semibold text-navy-800 hover:underline">
-                All Purchases
-              </Link>
+        <div className="bg-navy-900 text-white rounded-xl p-5 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-base font-bold text-white">This Month&apos;s Profit Report</h2>
+              <p className="text-xs text-slate-300">
+                {formatDateDisplay(monthStart)} to {formatDateDisplay(today)}
+              </p>
             </div>
-            {recentPurchases.length === 0 ? (
-              <p className="text-sm text-slate-500 py-4">No purchases recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {recentPurchases.map((tx) => (
-                  <div key={tx.id} className="py-2.5 flex items-center justify-between">
-                    <div>
-                      <div className="text-sm font-semibold text-navy-900">{tx.invoice_number}</div>
-                      <div className="text-xs text-slate-500">
-                        {formatDateDisplay(tx.transaction_date)} · {tx.status}
-                      </div>
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">{formatCurrency(tx.total_amount)}</div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <Link
+              to="/reports"
+              className="text-xs font-semibold text-gold-400 hover:text-gold-300"
+            >
+              Open Full Reports →
+            </Link>
           </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-bold text-navy-900">Recent Payments &amp; Receipts</h2>
-              <Link to="/payments" className="text-xs font-semibold text-navy-800 hover:underline">
-                All Payments
-              </Link>
-            </div>
-            {recentPayments.length === 0 ? (
-              <p className="text-sm text-slate-500 py-4">No payments or receipts recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {recentPayments.map((p) => (
-                  <div key={p.id} className="py-2.5 flex items-center justify-between">
-                    <div>
-                      <div className="text-sm font-semibold text-slate-800 capitalize">
-                        {p.payment_type === 'received' ? 'Receipt' : 'Payment'} ({p.payment_method.replace('_', ' ')})
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {formatDateDisplay(p.payment_date)} {p.reference_number ? `· Ref: ${p.reference_number}` : ''}
-                      </div>
-                    </div>
-                    <div
-                      className={`text-sm font-bold ${
-                        p.payment_type === 'received' ? 'text-emerald-700' : 'text-red-700'
-                      }`}
-                    >
-                      {p.payment_type === 'received' ? '+' : '-'}
-                      {formatCurrency(p.amount)}
-                    </div>
-                  </div>
-                ))}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="bg-navy-800/80 rounded-lg p-3">
+              <div className="text-[11px] uppercase text-slate-300">Monthly Sales</div>
+              <div className="text-lg font-bold text-white mt-1">
+                {formatCurrency(monthSummary.totalSales)}
               </div>
-            )}
+            </div>
+            <div className="bg-navy-800/80 rounded-lg p-3">
+              <div className="text-[11px] uppercase text-slate-300">Product Cost (COGS)</div>
+              <div className="text-lg font-bold text-slate-200 mt-1">
+                {formatCurrency(monthSummary.cogs)}
+              </div>
+            </div>
+            <div className="bg-navy-800/80 rounded-lg p-3">
+              <div className="text-[11px] uppercase text-slate-300">Monthly Expenses</div>
+              <div className="text-lg font-bold text-red-300 mt-1">
+                {formatCurrency(monthSummary.expenses)}
+              </div>
+            </div>
+            <div className="bg-navy-800/80 rounded-lg p-3">
+              <div className="text-[11px] uppercase text-slate-300">Cash Received</div>
+              <div className="text-lg font-bold text-emerald-300 mt-1">
+                {formatCurrency(monthSummary.totalCashReceived)}
+              </div>
+            </div>
+            <div className="bg-gold-500 text-navy-950 rounded-lg p-3">
+              <div className="text-[11px] uppercase font-bold">Monthly Net Profit</div>
+              <div className="text-lg font-extrabold mt-1">
+                {formatCurrency(monthSummary.netProfit)}
+              </div>
+            </div>
           </div>
         </div>
       )}
+
+      {/* Stock Overview & Alerts + Recent Sales */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Current Stock Overview & Alerts */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Boxes className="w-4 h-4 text-navy-700" />
+              <h2 className="font-bold text-navy-900">Stock Overview &amp; Alerts</h2>
+            </div>
+            <Link to="/demand" className="text-xs font-semibold text-navy-700 hover:text-gold-600">
+              View Demand ({alertProducts.length}) →
+            </Link>
+          </div>
+          <div className="p-4 grid grid-cols-3 gap-3 border-b border-slate-100 bg-slate-50/70">
+            <div className="text-center">
+              <div className="text-xl font-bold text-emerald-700">{inStockCount}</div>
+              <div className="text-xs text-slate-600">In Stock</div>
+            </div>
+            <div className="text-center">
+              <div className="text-xl font-bold text-amber-600">{lowStockProducts.length}</div>
+              <div className="text-xs text-slate-600">Low Stock</div>
+            </div>
+            <div className="text-center">
+              <div className="text-xl font-bold text-red-600">{outOfStockProducts.length}</div>
+              <div className="text-xs text-slate-600">Out of Stock</div>
+            </div>
+          </div>
+          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+            {alertProducts.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500">
+                All products are well stocked!
+              </div>
+            ) : (
+              alertProducts.map((item) => (
+                <div key={item.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-navy-900 truncate">{item.name}</div>
+                    <div className="text-xs text-slate-500">
+                      Alert at: {formatNumber(item.minimum_stock)} {item.base_unit_short_name || item.base_unit_name}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                        item.is_out_of_stock
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      {item.is_out_of_stock
+                        ? 'OUT OF STOCK'
+                        : `${formatNumber(item.current_stock)} ${item.base_unit_short_name || ''} LEFT`}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Recent Sales */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 className="font-bold text-navy-900">Recent Sales</h2>
+            <Link to="/sales" className="text-xs font-semibold text-navy-700 hover:text-gold-600">
+              All Sales →
+            </Link>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {recentSales.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500">No sales recorded yet.</div>
+            ) : (
+              recentSales.map((s) => (
+                <div key={s.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-navy-900 truncate">
+                      {s.invoice_number} — {s.customer_name || 'Walk-in Customer'}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {formatDateDisplay(s.transaction_date)} ·{' '}
+                      <span
+                        className={`font-semibold uppercase ${
+                          s.bill_type === 'cash' ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {s.bill_type}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-bold text-navy-900">
+                      {formatCurrency(s.total_amount)}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
