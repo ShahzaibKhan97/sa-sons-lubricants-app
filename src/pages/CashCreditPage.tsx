@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Banknote, CreditCard, Plus, Search, UserPlus, X } from 'lucide-react';
+import { Banknote, CreditCard, Edit3, Plus, Search, User, UserPlus, X } from 'lucide-react';
+import { CustomerProfileModal } from '../components/CustomerProfileModal';
+import { DescriptionCell } from '../components/DescriptionCell';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -41,6 +43,14 @@ export const CashCreditPage: React.FC = () => {
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [savingCust, setSavingCust] = useState(false);
+
+  // Edit Payment Description Modal
+  const [editingPayment, setEditingPayment] = useState<PaymentRow | null>(null);
+  const [editPaymentNotes, setEditPaymentNotes] = useState('');
+  const [savingEditPayment, setSavingEditPayment] = useState(false);
+
+  // Customer Profile Modal
+  const [profileCustomer, setProfileCustomer] = useState<PartyRow | null>(null);
 
   const loadAll = async () => {
     if (!shop) return;
@@ -157,9 +167,34 @@ export const CashCreditPage: React.FC = () => {
           .filter((l) => l.party_id === c.id)
           .reduce((sum, l) => sum + Number(l.debit || 0) - Number(l.credit || 0), 0);
 
+        const descriptions = [
+          ...custCreditSales.map((s) => s.notes?.trim()).filter(Boolean),
+          ...payments
+            .filter((p) => p.party_id === c.id)
+            .map((p) => p.notes?.trim())
+            .filter(Boolean),
+        ] as string[];
+        const latestDescription = descriptions[0] ?? '';
+
+        const latestBill = custCreditSales[0];
+        const latestBillAmount = latestBill ? Number(latestBill.total_amount || 0) : 0;
+        const previousBalance = latestBill
+          ? ledgerEntries
+              .filter(
+                (l) =>
+                  l.party_id === c.id &&
+                  l.transaction_id !== latestBill.id &&
+                  (l.entry_type === 'opening_balance' || l.created_at <= latestBill.created_at)
+              )
+              .reduce((sum, l) => sum + Number(l.debit || 0) - Number(l.credit || 0), 0)
+          : Math.max(0, ledgerBal);
+
         return {
           customer: c,
           productSummary,
+          latestDescription,
+          previousBalance,
+          latestBillAmount,
           totalPurchased,
           totalPaid: advanceOnBills + directPayments,
           remainingBalance: Math.max(0, ledgerBal),
@@ -170,7 +205,8 @@ export const CashCreditPage: React.FC = () => {
         return (
           row.customer.name.toLowerCase().includes(q) ||
           (row.customer.phone ?? '').toLowerCase().includes(q) ||
-          row.productSummary.toLowerCase().includes(q)
+          row.productSummary.toLowerCase().includes(q) ||
+          row.latestDescription.toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.remainingBalance - a.remainingBalance);
@@ -184,10 +220,23 @@ export const CashCreditPage: React.FC = () => {
         if (!q) return true;
         return (
           s.invoice_number.toLowerCase().includes(q) ||
-          (s.customer_name ?? '').toLowerCase().includes(q)
+          (s.customer_name ?? '').toLowerCase().includes(q) ||
+          (s.notes ?? '').toLowerCase().includes(q)
         );
       });
   }, [sales, search]);
+
+  const filteredPayments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return payments.filter((p) => {
+      if (!q) return true;
+      const custNameStr = partyMap.get(p.party_id)?.name ?? '';
+      return (
+        custNameStr.toLowerCase().includes(q) ||
+        (p.notes ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [payments, partyMap, search]);
 
   const totalCashSales = useMemo(
     () =>
@@ -278,9 +327,9 @@ export const CashCreditPage: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-navy-900">Cash &amp; Credit (Udhar)</h1>
+          <h1 className="text-2xl font-bold text-navy-900">Cash &amp; Credit</h1>
           <p className="text-sm text-slate-600">
-            Track Cash sales, Customer Credit balances, and receive Udhar payments.
+            Track Cash sales, Customer Credit balances, and receive credit payments.
           </p>
         </div>
         <button
@@ -312,7 +361,7 @@ export const CashCreditPage: React.FC = () => {
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="text-xs font-semibold uppercase text-slate-500">
-            Total Remaining Credit (Udhar)
+            Total Remaining Credit
           </div>
           <div className="text-2xl font-bold text-amber-700 mt-1">
             {formatCurrency(totalRemainingCredit)}
@@ -394,22 +443,24 @@ export const CashCreditPage: React.FC = () => {
                 <tr>
                   <th className="px-4 py-3">Customer</th>
                   <th className="px-4 py-3">Products Purchased</th>
-                  <th className="px-4 py-3 text-right">Total Credit</th>
+                  <th className="px-4 py-3">Description</th>
+                  <th className="px-4 py-3 text-right">Previous Bal</th>
+                  <th className="px-4 py-3 text-right">New / Latest Bill</th>
                   <th className="px-4 py-3 text-right">Amount Paid</th>
-                  <th className="px-4 py-3 text-right">Remaining Balance</th>
+                  <th className="px-4 py-3 text-right">Total Outstanding</th>
                   <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                       Loading...
                     </td>
                   </tr>
                 ) : customerCreditRows.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
                       No customers found.
                     </td>
                   </tr>
@@ -417,24 +468,46 @@ export const CashCreditPage: React.FC = () => {
                   customerCreditRows.map((row) => (
                     <tr key={row.customer.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3">
-                        <div className="font-bold text-navy-900">{row.customer.name}</div>
-                        {row.customer.phone && (
-                          <div className="text-xs text-slate-500">{row.customer.phone}</div>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setProfileCustomer(row.customer)}
+                          className="text-left group cursor-pointer"
+                        >
+                          <div className="font-bold text-navy-900 group-hover:text-gold-600 group-hover:underline flex items-center gap-1.5">
+                            <User className="w-3.5 h-3.5 text-navy-700" />
+                            <span>{row.customer.name}</span>
+                          </div>
+                          {row.customer.phone && (
+                            <div className="text-xs text-slate-500 pl-5">{row.customer.phone}</div>
+                          )}
+                        </button>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600 max-w-xs truncate">
                         {row.productSummary || '-'}
                       </td>
-                      <td className="px-4 py-3 text-right font-medium">
-                        {formatCurrency(row.totalPurchased)}
+                      <td className="px-4 py-3 text-xs">
+                        <DescriptionCell text={row.latestDescription} />
+                      </td>
+                      <td className="px-4 py-3 text-right text-slate-700 font-medium">
+                        {formatCurrency(row.previousBalance)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium text-navy-900">
+                        {formatCurrency(row.latestBillAmount)}
                       </td>
                       <td className="px-4 py-3 text-right text-emerald-700 font-medium">
                         {formatCurrency(row.totalPaid)}
                       </td>
-                      <td className="px-4 py-3 text-right font-extrabold text-amber-700">
+                      <td className="px-4 py-3 text-right font-extrabold text-red-700">
                         {formatCurrency(row.remainingBalance)}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setProfileCustomer(row.customer)}
+                          className="px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Profile
+                        </button>
                         <button
                           type="button"
                           onClick={() => openReceivePayment(row.customer, row.remainingBalance)}
@@ -457,13 +530,14 @@ export const CashCreditPage: React.FC = () => {
                   <th className="px-4 py-3">Bill #</th>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Customer</th>
+                  <th className="px-4 py-3">Description</th>
                   <th className="px-4 py-3 text-right">Cash Received</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {cashSalesList.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
                       No cash sales found.
                     </td>
                   </tr>
@@ -475,6 +549,9 @@ export const CashCreditPage: React.FC = () => {
                         {formatDateDisplay(s.transaction_date)}
                       </td>
                       <td className="px-4 py-3">{s.customer_name || 'Walk-in Customer'}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <DescriptionCell text={s.notes} />
+                      </td>
                       <td className="px-4 py-3 text-right font-bold text-emerald-700">
                         {formatCurrency(s.total_amount)}
                       </td>
@@ -491,19 +568,20 @@ export const CashCreditPage: React.FC = () => {
                 <tr>
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Customer</th>
-                  <th className="px-4 py-3">Notes</th>
+                  <th className="px-4 py-3">Description</th>
                   <th className="px-4 py-3 text-right">Amount Received</th>
+                  <th className="px-4 py-3 text-right">Edit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {payments.length === 0 ? (
+                {filteredPayments.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
                       No credit payments received yet.
                     </td>
                   </tr>
                 ) : (
-                  payments.map((p) => (
+                  filteredPayments.map((p) => (
                     <tr key={p.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 text-slate-600">
                         {formatDateDisplay(p.payment_date)}
@@ -511,9 +589,24 @@ export const CashCreditPage: React.FC = () => {
                       <td className="px-4 py-3 font-semibold text-navy-900">
                         {partyMap.get(p.party_id)?.name || 'Customer'}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{p.notes || '-'}</td>
+                      <td className="px-4 py-3 text-xs">
+                        <DescriptionCell text={p.notes} />
+                      </td>
                       <td className="px-4 py-3 text-right font-bold text-emerald-700">
                         {formatCurrency(p.amount)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPayment(p);
+                            setEditPaymentNotes(p.notes ?? '');
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                          title="Edit description"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -568,13 +661,13 @@ export const CashCreditPage: React.FC = () => {
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Note (Optional)
+                  Description / Reason (Optional)
                 </label>
                 <input
                   type="text"
                   value={receiveNotes}
                   onChange={(e) => setReceiveNotes(e.target.value)}
-                  placeholder="e.g., Cash received"
+                  placeholder="e.g., Payment received against previous bill, Advance payment..."
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
               </div>
@@ -657,6 +750,98 @@ export const CashCreditPage: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+      {/* Edit Payment Description Modal */}
+      {editingPayment && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+            <div className="bg-navy-900 text-white px-5 py-4 flex items-center justify-between">
+              <div className="font-bold">Edit Payment Description</div>
+              <button
+                type="button"
+                onClick={() => setEditingPayment(null)}
+                className="p-1 rounded hover:bg-navy-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSavingEditPayment(true);
+                const { error } = await supabase
+                  .from('payments')
+                  .update({ notes: editPaymentNotes.trim() || null })
+                  .eq('id', editingPayment.id);
+                setSavingEditPayment(false);
+                if (error) {
+                  setFeedback({ type: 'error', text: error.message });
+                  return;
+                }
+                setEditingPayment(null);
+                setFeedback({ type: 'success', text: 'Payment description updated.' });
+                await loadAll();
+              }}
+              className="p-5 space-y-4"
+            >
+              <div className="text-xs text-slate-600">
+                Customer:{' '}
+                <strong className="text-navy-900">
+                  {partyMap.get(editingPayment.party_id)?.name || 'Customer'}
+                </strong>{' '}
+                · Amount:{' '}
+                <strong className="text-emerald-700">
+                  {formatCurrency(editingPayment.amount)}
+                </strong>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Description / Reason
+                </label>
+                <textarea
+                  rows={3}
+                  value={editPaymentNotes}
+                  onChange={(e) => setEditPaymentNotes(e.target.value)}
+                  placeholder="Enter payment description..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingPayment(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEditPayment}
+                  className="px-5 py-2 rounded-lg bg-navy-900 text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {savingEditPayment ? 'Saving...' : 'Save Description'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Customer Profile & Khata Modal */}
+      {profileCustomer && (
+        <CustomerProfileModal
+          customer={profileCustomer}
+          sales={sales}
+          saleItems={saleItems}
+          payments={payments}
+          ledgerEntries={ledgerEntries}
+          products={products}
+          units={units}
+          onClose={() => setProfileCustomer(null)}
+          onReceivePayment={(c, bal) => {
+            setProfileCustomer(null);
+            openReceivePayment(c, bal);
+          }}
+        />
       )}
     </div>
   );

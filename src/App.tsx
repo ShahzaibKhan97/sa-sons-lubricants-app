@@ -10,8 +10,10 @@ import { DemandPage } from './pages/DemandPage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { LoginPage } from './pages/LoginPage';
+import { PurchasesPage } from './pages/PurchasesPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SalesPage } from './pages/SalesPage';
+import { SuppliersPage } from './pages/SuppliersPage';
 
 const OwnerRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isOwner } = useAuth();
@@ -66,6 +68,22 @@ const AppRoutes: React.FC = () => {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/sales" element={<SalesPage />} />
+        <Route
+          path="/purchases"
+          element={
+            <OwnerRoute>
+              <PurchasesPage />
+            </OwnerRoute>
+          }
+        />
+        <Route
+          path="/suppliers"
+          element={
+            <OwnerRoute>
+              <SuppliersPage />
+            </OwnerRoute>
+          }
+        />
         <Route path="/cash-credit" element={<CashCreditPage />} />
         <Route path="/expenses" element={<ExpensesPage />} />
         <Route path="/demand" element={<DemandPage />} />

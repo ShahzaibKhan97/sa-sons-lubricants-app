@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Banknote,
+  Bell,
   Boxes,
   CreditCard,
   PlusCircle,
@@ -13,6 +14,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { computeFifoLedger, type FifoSaleItemCost } from '../lib/fifoUtils';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { computeProfitSummary } from '../lib/profitUtils';
 import { supabase } from '../lib/supabase';
@@ -40,6 +42,11 @@ export const DashboardPage: React.FC = () => {
   const [totalRemainingCredit, setTotalRemainingCredit] = useState(0);
   const [allTimeCashReceived, setAllTimeCashReceived] = useState(0);
   const [recentSales, setRecentSales] = useState<TxRow[]>([]);
+  const [dueSupplierBillsCount, setDueSupplierBillsCount] = useState(0);
+  const [fifoItemCosts, setFifoItemCosts] = useState<Map<string, FifoSaleItemCost>>(new Map());
+  const [allPostedSales, setAllPostedSales] = useState<TxRow[]>([]);
+  const [allPostedSaleItems, setAllPostedSaleItems] = useState<TxItemRow[]>([]);
+  const [allCustomerPayments, setAllCustomerPayments] = useState<PaymentRow[]>([]);
 
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 7)}-01`;
@@ -173,6 +180,66 @@ export const DashboardPage: React.FC = () => {
     setTotalRemainingCredit(remCredit);
     setAllTimeCashReceived(cashFromAllSales + cashFromAllPayments);
     setRecentSales(recentRes.data ?? []);
+
+    if (isOwner) {
+      const [allTxRes, allMovRes, allCustPayRes] = await Promise.all([
+        supabase
+          .from('business_transactions')
+          .select('*')
+          .eq('shop_id', shop.id)
+          .eq('status', 'posted'),
+        supabase.from('stock_movements').select('*').eq('shop_id', shop.id),
+        supabase
+          .from('payments')
+          .select('*')
+          .eq('shop_id', shop.id)
+          .eq('status', 'active')
+          .eq('payment_type', 'received'),
+      ]);
+      const allTx = allTxRes.data ?? [];
+      let allItems: TxItemRow[] = [];
+      if (allTx.length > 0) {
+        const { data } = await supabase
+          .from('transaction_items')
+          .select('*')
+          .in(
+            'transaction_id',
+            allTx.map((t) => t.id)
+          );
+        allItems = data ?? [];
+      }
+      const fifo = computeFifoLedger({
+        products: stockRes.data ?? [],
+        units: unitRes.data ?? [],
+        conversions: convRes.data ?? [],
+        transactions: allTx,
+        transactionItems: allItems,
+        stockMovements: allMovRes.data ?? [],
+      });
+      setFifoItemCosts(fifo.itemCostsById);
+      setAllPostedSales(allTx.filter((t) => t.transaction_type === 'sale'));
+      setAllPostedSaleItems(allItems);
+      setAllCustomerPayments(allCustPayRes.data ?? []);
+
+      const weekAhead = (() => {
+        const d = new Date();
+        d.setDate(d.getDate() + 7);
+        return d.toISOString().slice(0, 10);
+      })();
+      const { data: dueBills } = await supabase
+        .from('business_transactions')
+        .select('id, total_amount, paid_amount, due_date')
+        .eq('shop_id', shop.id)
+        .eq('transaction_type', 'purchase')
+        .eq('status', 'posted')
+        .not('due_date', 'is', null)
+        .lte('due_date', weekAhead);
+      const unpaidDue = (dueBills ?? []).filter(
+        (b) => Number(b.total_amount || 0) - Number(b.paid_amount || 0) > 0.01
+      );
+      setDueSupplierBillsCount(unpaidDue.length);
+    }
+
     setLoading(false);
   };
 
@@ -182,32 +249,36 @@ export const DashboardPage: React.FC = () => {
 
   const todaySummary = useMemo(() => {
     const tSales = monthSales.filter((s) => s.transaction_date === today);
-    const tIds = new Set(tSales.map((s) => s.id));
-    const tItems = monthSaleItems.filter((i) => tIds.has(i.transaction_id));
     const tExp = monthExpenses.filter((e) => e.expense_date === today);
     const tPay = monthPayments.filter((p) => p.payment_date === today);
     return computeProfitSummary({
       sales: tSales,
-      saleItems: tItems,
+      saleItems: allPostedSaleItems.length > 0 ? allPostedSaleItems : monthSaleItems,
       expenses: tExp,
       creditPayments: tPay,
       products,
       units,
       conversions,
+      fifoItemCosts,
+      allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
+      allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
     });
-  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, today]);
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, today, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]);
 
   const monthSummary = useMemo(() => {
     return computeProfitSummary({
       sales: monthSales,
-      saleItems: monthSaleItems,
+      saleItems: allPostedSaleItems.length > 0 ? allPostedSaleItems : monthSaleItems,
       expenses: monthExpenses,
       creditPayments: monthPayments,
       products,
       units,
       conversions,
+      fifoItemCosts,
+      allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
+      allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
     });
-  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions]);
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]);
 
   const outOfStockProducts = products.filter((p) => p.is_out_of_stock);
   const lowStockProducts = products.filter((p) => !p.is_out_of_stock && p.is_low_stock);
@@ -255,6 +326,25 @@ export const DashboardPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Supplier Payment Reminder (Owner) */}
+      {isOwner && dueSupplierBillsCount > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Bell className="w-5 h-5 text-amber-700 shrink-0" />
+            <div className="text-sm text-amber-900">
+              <strong>Supplier Payment Reminder:</strong> You have{' '}
+              <strong>{dueSupplierBillsCount}</strong> supplier bill(s) overdue or due within 7 days.
+            </div>
+          </div>
+          <Link
+            to="/suppliers"
+            className="px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold shrink-0 text-center"
+          >
+            View Schedule
+          </Link>
+        </div>
+      )}
 
       {/* Today's Key Metrics */}
       <div>

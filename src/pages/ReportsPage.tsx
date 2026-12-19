@@ -3,8 +3,9 @@ import { BarChart3, Calendar } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
 import { useAuth } from '../context/AuthContext';
+import { computeFifoLedger, type FifoSaleItemCost } from '../lib/fifoUtils';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
-import { computeProfitSummary } from '../lib/profitUtils';
+import { computeProfitSummary, getItemCostOfGoods, getUnitConversionFactor } from '../lib/profitUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
 
@@ -52,6 +53,10 @@ export const ReportsPage: React.FC = () => {
   const [conversions, setConversions] = useState<ConversionRow[]>([]);
   const [parties, setParties] = useState<PartyRow[]>([]);
   const [totalOutstandingCredit, setTotalOutstandingCredit] = useState(0);
+  const [fifoItemCosts, setFifoItemCosts] = useState<Map<string, FifoSaleItemCost>>(new Map());
+  const [allPostedSales, setAllPostedSales] = useState<TxRow[]>([]);
+  const [allPostedSaleItems, setAllPostedSaleItems] = useState<TxItemRow[]>([]);
+  const [allCustomerPayments, setAllCustomerPayments] = useState<PaymentRow[]>([]);
 
   const applyPreset = (p: DatePreset) => {
     setPreset(p);
@@ -87,6 +92,9 @@ export const ReportsPage: React.FC = () => {
       convRes,
       partyRes,
       ledgerRes,
+      allTxRes,
+      allMovRes,
+      allCustPayRes,
     ] = await Promise.all([
       supabase
         .from('business_transactions')
@@ -123,7 +131,44 @@ export const ReportsPage: React.FC = () => {
         .eq('shop_id', shop.id)
         .in('party_type', ['customer', 'both']),
       supabase.from('party_ledger_entries').select('party_id, debit, credit').eq('shop_id', shop.id),
+      supabase
+        .from('business_transactions')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .eq('status', 'posted'),
+      supabase.from('stock_movements').select('*').eq('shop_id', shop.id),
+      supabase
+        .from('payments')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .eq('status', 'active')
+        .eq('payment_type', 'received'),
     ]);
+
+    const allPostedTx = allTxRes.data ?? [];
+    let allPostedItems: TxItemRow[] = [];
+    if (allPostedTx.length > 0) {
+      const { data } = await supabase
+        .from('transaction_items')
+        .select('*')
+        .in(
+          'transaction_id',
+          allPostedTx.map((t) => t.id)
+        );
+      allPostedItems = data ?? [];
+    }
+    const fifo = computeFifoLedger({
+      products: prodRes.data ?? [],
+      units: unitRes.data ?? [],
+      conversions: convRes.data ?? [],
+      transactions: allPostedTx,
+      transactionItems: allPostedItems,
+      stockMovements: allMovRes.data ?? [],
+    });
+    setFifoItemCosts(fifo.itemCostsById);
+    setAllPostedSales(allPostedTx.filter((t) => t.transaction_type === 'sale'));
+    setAllPostedSaleItems(allPostedItems);
+    setAllCustomerPayments(allCustPayRes.data ?? []);
 
     const sRows = salesRes.data ?? [];
     let items: TxItemRow[] = [];
@@ -203,15 +248,54 @@ export const ReportsPage: React.FC = () => {
     () =>
       computeProfitSummary({
         sales,
-        saleItems,
+        saleItems: allPostedSaleItems.length > 0 ? allPostedSaleItems : saleItems,
         expenses,
         creditPayments: payments,
         products,
         units,
         conversions,
+        fifoItemCosts,
+        allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
+        allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
       }),
-    [sales, saleItems, expenses, payments, products, units, conversions]
+    [sales, saleItems, expenses, payments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]
   );
+
+  const productProfitRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        productId: string;
+        name: string;
+        unitShort: string;
+        qtyBase: number;
+        revenue: number;
+        cost: number;
+      }
+    >();
+    const postedIds = new Set(sales.map((s) => s.id));
+    for (const it of saleItems) {
+      if (!postedIds.has(it.transaction_id)) continue;
+      const prod = productMap.get(it.product_id);
+      const factor = getUnitConversionFactor(prod, it.unit_id, units, conversions);
+      const qtyBase = Number(it.quantity || 0) * factor;
+      const rev = Number(it.line_total || 0);
+      const cost = getItemCostOfGoods(it, products, units, conversions, fifoItemCosts);
+      const prev = map.get(it.product_id) ?? {
+        productId: it.product_id,
+        name: prod?.name || 'Product',
+        unitShort: prod?.base_unit_short_name || '',
+        qtyBase: 0,
+        revenue: 0,
+        cost: 0,
+      };
+      prev.qtyBase += qtyBase;
+      prev.revenue += rev;
+      prev.cost += cost;
+      map.set(it.product_id, prev);
+    }
+    return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
+  }, [sales, saleItems, productMap, products, units, conversions, fifoItemCosts]);
 
   return (
     <div className="space-y-5">
@@ -296,8 +380,8 @@ export const ReportsPage: React.FC = () => {
           documentMeta={`Period: ${formatDateDisplay(fromDate)} to ${formatDateDisplay(toDate)}`}
         />
 
-        {/* Profit Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+        {/* Profit Summary Cards (Cash-Basis Realized Profit & Full Breakdown) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
             <div className="text-[11px] uppercase font-semibold text-slate-500">Total Sales</div>
             <div className="text-lg font-bold text-navy-900 mt-1">
@@ -308,31 +392,12 @@ export const ReportsPage: React.FC = () => {
             </div>
           </div>
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] uppercase font-semibold text-slate-500">Product Cost</div>
-            <div className="text-lg font-bold text-slate-700 mt-1">
-              {formatCurrency(summary.cogs)}
-            </div>
-          </div>
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-            <div className="text-[11px] uppercase font-semibold text-slate-500">Total Expenses</div>
-            <div className="text-lg font-bold text-red-700 mt-1">
-              {formatCurrency(summary.expenses)}
-            </div>
-          </div>
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
-            <div className="text-[11px] uppercase font-bold text-emerald-800">Net Profit</div>
-            <div
-              className={`text-lg font-extrabold mt-1 ${
-                summary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-              }`}
-            >
-              {formatCurrency(summary.netProfit)}
-            </div>
-          </div>
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
             <div className="text-[11px] uppercase font-semibold text-slate-500">Cash Received</div>
-            <div className="text-lg font-bold text-navy-900 mt-1">
+            <div className="text-lg font-bold text-emerald-700 mt-1">
               {formatCurrency(summary.totalCashReceived)}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Sales {formatCurrency(summary.cashFromSales)} · Credit Pay {formatCurrency(summary.cashFromCreditPayments)}
             </div>
           </div>
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
@@ -341,6 +406,33 @@ export const ReportsPage: React.FC = () => {
             </div>
             <div className="text-lg font-bold text-amber-700 mt-1">
               {formatCurrency(totalOutstandingCredit)}
+            </div>
+            <div className="text-[10px] text-amber-700">Not counted in realized profit</div>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+            <div className="text-[11px] uppercase font-semibold text-slate-500">
+              FIFO Cost (Realized / Total)
+            </div>
+            <div className="text-lg font-bold text-slate-700 mt-1">
+              {formatCurrency(summary.realizedCogs)}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Total Billed COGS: {formatCurrency(summary.cogs)}
+            </div>
+          </div>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+            <div className="text-[11px] uppercase font-bold text-emerald-800">
+              Net Cash-Basis Profit
+            </div>
+            <div
+              className={`text-lg font-extrabold mt-1 ${
+                summary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+              }`}
+            >
+              {formatCurrency(summary.netProfit)}
+            </div>
+            <div className="text-[10px] text-slate-600">
+              Realized Gross {formatCurrency(summary.realizedGrossProfit)} − Exp {formatCurrency(summary.expenses)}
             </div>
           </div>
         </div>
@@ -359,26 +451,34 @@ export const ReportsPage: React.FC = () => {
                   <th className="px-3 py-2.5">Bill #</th>
                   <th className="px-3 py-2.5">Customer</th>
                   <th className="px-3 py-2.5">Products &amp; Quantities</th>
+                  <th className="px-3 py-2.5">Description</th>
                   <th className="px-3 py-2.5">Type</th>
                   <th className="px-3 py-2.5 text-right">Total</th>
+                  <th className="px-3 py-2.5 text-right">FIFO Cost</th>
+                  <th className="px-3 py-2.5 text-right">Profit</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
                       Loading...
                     </td>
                   </tr>
                 ) : sales.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                    <td colSpan={9} className="px-3 py-6 text-center text-slate-500">
                       No sales in this date range.
                     </td>
                   </tr>
                 ) : (
                   sales.map((s) => {
                     const txItems = itemsByTx.get(s.id) ?? [];
+                    const txCost = txItems.reduce(
+                      (sum, it) => sum + getItemCostOfGoods(it, products, units, conversions, fifoItemCosts),
+                      0
+                    );
+                    const txProfit = Number(s.total_amount || 0) - txCost;
                     const cust =
                       (s.party_id ? partyMap.get(s.party_id)?.name : null) ||
                       s.customer_name ||
@@ -399,6 +499,9 @@ export const ReportsPage: React.FC = () => {
                             })
                             .join(', ') || '-'}
                         </td>
+                        <td className="px-3 py-2 text-xs text-slate-700">
+                          {s.notes || '—'}
+                        </td>
                         <td className="px-3 py-2 uppercase text-xs font-bold">
                           <span
                             className={
@@ -410,6 +513,70 @@ export const ReportsPage: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-right font-bold text-navy-900">
                           {formatCurrency(s.total_amount)}
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-600">
+                          {formatCurrency(txCost)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-bold ${
+                            txProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatCurrency(txProfit)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Product-wise Profit (FIFO) */}
+        <div>
+          <h3 className="text-sm font-bold text-navy-900 mb-2">
+            Product-wise Profit (FIFO)
+          </h3>
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-xs sm:text-sm text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">Product</th>
+                  <th className="px-3 py-2.5 text-right">Qty Sold</th>
+                  <th className="px-3 py-2.5 text-right">Sales Revenue</th>
+                  <th className="px-3 py-2.5 text-right">FIFO Cost</th>
+                  <th className="px-3 py-2.5 text-right">Gross Profit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {productProfitRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-4 text-center text-slate-500">
+                      No product sales in this date range.
+                    </td>
+                  </tr>
+                ) : (
+                  productProfitRows.map((row) => {
+                    const gross = row.revenue - row.cost;
+                    return (
+                      <tr key={row.productId}>
+                        <td className="px-3 py-2 font-semibold text-navy-900">{row.name}</td>
+                        <td className="px-3 py-2 text-right">
+                          {formatNumber(row.qtyBase)} {row.unitShort}
+                        </td>
+                        <td className="px-3 py-2 text-right font-medium">
+                          {formatCurrency(row.revenue)}
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-600">
+                          {formatCurrency(row.cost)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-bold ${
+                            gross >= 0 ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {formatCurrency(gross)}
                         </td>
                       </tr>
                     );

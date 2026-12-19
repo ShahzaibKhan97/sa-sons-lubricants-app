@@ -1,10 +1,55 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, CheckCircle2, Shield, Upload, UserPlus, Users } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
+import { Building2, CheckCircle2, Edit3, Shield, Upload, UserPlus, Users, X } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { OilDropLogo } from '../components/OilDropLogo';
 import { useAuth } from '../context/AuthContext';
 import { ATTACHMENTS_BUCKET, supabase } from '../lib/supabase';
-import type { Tables } from '../types/database';
+import type { Database, Tables } from '../types/database';
+
+const ALL_PERMISSIONS = [
+  'Dashboard',
+  'Inventory',
+  'Sales',
+  'Purchases',
+  'Suppliers',
+  'Cash & Credit',
+  'Expenses',
+  'Demand',
+  'Reports',
+  'Settings',
+] as const;
+
+type PermissionKey = (typeof ALL_PERMISSIONS)[number];
+type StaffRoleChoice = 'admin' | 'manager' | 'staff';
+
+interface StaffMeta {
+  email?: string;
+  roleLabel: StaffRoleChoice;
+  permissions: PermissionKey[];
+}
+
+function getStaffMetaMap(): Record<string, StaffMeta> {
+  try {
+    return JSON.parse(localStorage.getItem('sa_sons_staff_meta') || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveStaffMeta(userId: string, meta: StaffMeta): void {
+  const all = getStaffMetaMap();
+  all[userId] = meta;
+  localStorage.setItem('sa_sons_staff_meta', JSON.stringify(all));
+}
+
+function defaultPermissionsForRole(role: StaffRoleChoice): PermissionKey[] {
+  if (role === 'admin') return [...ALL_PERMISSIONS];
+  if (role === 'manager') {
+    return ['Dashboard', 'Inventory', 'Sales', 'Purchases', 'Suppliers', 'Cash & Credit', 'Expenses', 'Demand', 'Reports'];
+  }
+  return ['Dashboard', 'Inventory', 'Sales', 'Cash & Credit', 'Expenses', 'Demand'];
+}
 
 export const BusinessSettingsPage: React.FC = () => {
   const { shop, logoUrl, isOwner, refreshShop } = useAuth();
@@ -21,10 +66,20 @@ export const BusinessSettingsPage: React.FC = () => {
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [members, setMembers] = useState<Tables<'shop_members'>[]>([]);
-  const [newMemberUserId, setNewMemberUserId] = useState('');
   const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState<'staff' | 'owner'>('staff');
+  const [newMemberEmail, setNewMemberEmail] = useState('');
+  const [newMemberPassword, setNewMemberPassword] = useState('');
+  const [newMemberConfirm, setNewMemberConfirm] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<StaffRoleChoice>('staff');
+  const [newMemberPerms, setNewMemberPerms] = useState<PermissionKey[]>(
+    defaultPermissionsForRole('staff')
+  );
   const [savingMember, setSavingMember] = useState(false);
+
+  const [editingMember, setEditingMember] = useState<Tables<'shop_members'> | null>(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberRole, setEditMemberRole] = useState<StaffRoleChoice>('staff');
+  const [editMemberPerms, setEditMemberPerms] = useState<PermissionKey[]>([]);
 
   useEffect(() => {
     if (!shop) return;
@@ -147,27 +202,121 @@ export const BusinessSettingsPage: React.FC = () => {
 
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shop || !newMemberUserId.trim()) return;
-    setSavingMember(true);
+    if (!shop) return;
     setMessage(null);
 
+    if (!newMemberName.trim() || !newMemberEmail.trim() || !newMemberPassword) {
+      setMessage({ type: 'error', text: 'Please fill in Staff Name, Email Address, and Password.' });
+      return;
+    }
+    if (newMemberPassword.length < 6) {
+      setMessage({ type: 'error', text: 'Password must be at least 6 characters.' });
+      return;
+    }
+    if (newMemberPassword !== newMemberConfirm) {
+      setMessage({ type: 'error', text: 'Password and Confirm Password do not match.' });
+      return;
+    }
+
+    setSavingMember(true);
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
+    const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+    // Non-persisting client creates the staff Auth account without signing out the Admin
+    const signupClient = createClient<Database>(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: authData, error: authErr } = await signupClient.auth.signUp({
+      email: newMemberEmail.trim(),
+      password: newMemberPassword,
+      options: {
+        data: { full_name: newMemberName.trim() },
+      },
+    });
+
+    if (authErr || !authData.user) {
+      setSavingMember(false);
+      setMessage({
+        type: 'error',
+        text:
+          authErr?.message ||
+          'Could not create staff account. Ensure Email Signups are enabled in Supabase Auth settings.',
+      });
+      return;
+    }
+
+    const dbRole = newMemberRole === 'admin' ? 'owner' : 'staff';
     const { error } = await supabase.from('shop_members').insert({
       shop_id: shop.id,
-      user_id: newMemberUserId.trim(),
-      role: newMemberRole,
-      full_name: newMemberName.trim() || null,
+      user_id: authData.user.id,
+      role: dbRole,
+      full_name: newMemberName.trim(),
       is_active: true,
     });
 
     if (error) {
+      setSavingMember(false);
       setMessage({ type: 'error', text: error.message });
-    } else {
-      setNewMemberUserId('');
-      setNewMemberName('');
-      await loadMembers();
-      setMessage({ type: 'success', text: 'Shop member access added.' });
+      return;
     }
+
+    saveStaffMeta(authData.user.id, {
+      email: newMemberEmail.trim(),
+      roleLabel: newMemberRole,
+      permissions: newMemberPerms,
+    });
+
+    setNewMemberName('');
+    setNewMemberEmail('');
+    setNewMemberPassword('');
+    setNewMemberConfirm('');
+    setNewMemberRole('staff');
+    setNewMemberPerms(defaultPermissionsForRole('staff'));
+    await loadMembers();
+    setMessage({
+      type: 'success',
+      text: `Staff account created for ${newMemberName.trim()} (${newMemberEmail.trim()}). They can now log in with their email and password.`,
+    });
     setSavingMember(false);
+  };
+
+  const openEditMember = (m: Tables<'shop_members'>) => {
+    const meta = getStaffMetaMap()[m.user_id];
+    const roleLabel: StaffRoleChoice =
+      meta?.roleLabel ?? (m.role === 'owner' ? 'admin' : 'staff');
+    setEditingMember(m);
+    setEditMemberName(m.full_name ?? '');
+    setEditMemberRole(roleLabel);
+    setEditMemberPerms(meta?.permissions ?? defaultPermissionsForRole(roleLabel));
+  };
+
+  const handleSaveEditMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember) return;
+    const dbRole = editMemberRole === 'admin' ? 'owner' : 'staff';
+    const { error } = await supabase
+      .from('shop_members')
+      .update({
+        full_name: editMemberName.trim() || null,
+        role: dbRole,
+      })
+      .eq('id', editingMember.id);
+
+    if (error) {
+      setMessage({ type: 'error', text: error.message });
+      return;
+    }
+
+    const prevMeta = getStaffMetaMap()[editingMember.user_id];
+    saveStaffMeta(editingMember.user_id, {
+      email: prevMeta?.email,
+      roleLabel: editMemberRole,
+      permissions: editMemberPerms,
+    });
+
+    setEditingMember(null);
+    setMessage({ type: 'success', text: 'Staff details and permissions updated.' });
+    await loadMembers();
   };
 
   const toggleMemberActive = async (member: Tables<'shop_members'>) => {
@@ -382,38 +531,99 @@ export const BusinessSettingsPage: React.FC = () => {
           </span>
         </div>
 
-        <form onSubmit={handleAddMember} className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
-          <input
-            type="text"
-            required
-            value={newMemberUserId}
-            onChange={(e) => setNewMemberUserId(e.target.value)}
-            placeholder="Supabase Auth User UUID"
-            className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
-          />
-          <input
-            type="text"
-            value={newMemberName}
-            onChange={(e) => setNewMemberName(e.target.value)}
-            placeholder="Staff Full Name"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-          />
-          <div className="flex gap-2">
+        <form onSubmit={handleAddMember} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3">
+          <div className="text-xs font-bold text-navy-900 uppercase tracking-wider">
+            Create New Staff / Manager Account
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <input
+              type="text"
+              required
+              value={newMemberName}
+              onChange={(e) => setNewMemberName(e.target.value)}
+              placeholder="Staff Name *"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="email"
+              required
+              value={newMemberEmail}
+              onChange={(e) => setNewMemberEmail(e.target.value)}
+              placeholder="Email Address *"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={newMemberPassword}
+              onChange={(e) => setNewMemberPassword(e.target.value)}
+              placeholder="Password (min 6 chars) *"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={newMemberConfirm}
+              onChange={(e) => setNewMemberConfirm(e.target.value)}
+              placeholder="Confirm Password *"
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
             <select
               value={newMemberRole}
-              onChange={(e) => setNewMemberRole(e.target.value as 'staff' | 'owner')}
-              className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs flex-1"
+              onChange={(e) => {
+                const r = e.target.value as StaffRoleChoice;
+                setNewMemberRole(r);
+                setNewMemberPerms(defaultPermissionsForRole(r));
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
             >
               <option value="staff">Staff</option>
-              <option value="owner">Owner</option>
+              <option value="manager">Manager</option>
+              <option value="admin">Admin</option>
             </select>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-semibold text-slate-600 mb-1.5">Permissions:</div>
+            <div className="flex flex-wrap gap-2">
+              {ALL_PERMISSIONS.map((perm) => {
+                const checked = newMemberPerms.includes(perm);
+                return (
+                  <label
+                    key={perm}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer ${
+                      checked
+                        ? 'bg-navy-900 text-white border-navy-900'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setNewMemberPerms((prev) =>
+                          prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+                        )
+                      }
+                      className="hidden"
+                    />
+                    <span>{perm}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end">
             <button
               type="submit"
               disabled={savingMember}
-              className="inline-flex items-center gap-1 bg-navy-900 text-white px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 bg-navy-900 hover:bg-navy-800 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              Add
+              <UserPlus className="w-3.5 h-3.5 text-gold-400" />
+              {savingMember ? 'Creating Account...' : 'Create Staff Account'}
             </button>
           </div>
         </form>
@@ -423,8 +633,9 @@ export const BusinessSettingsPage: React.FC = () => {
             <thead>
               <tr className="text-left text-xs uppercase text-slate-500 border-b border-slate-200">
                 <th className="py-2 pr-3">Name</th>
-                <th className="py-2 pr-3">Auth User ID</th>
+                <th className="py-2 pr-3">Email</th>
                 <th className="py-2 pr-3">Role</th>
+                <th className="py-2 pr-3">Permissions</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 text-right">Action</th>
               </tr>
@@ -432,24 +643,34 @@ export const BusinessSettingsPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {members.map((m) => {
                 const isPrimaryOwner = m.user_id === shop?.owner_id;
+                const meta = getStaffMetaMap()[m.user_id];
+                const roleDisplay = isPrimaryOwner
+                  ? 'Admin'
+                  : meta?.roleLabel ?? (m.role === 'owner' ? 'Admin' : 'Staff');
+                const permsDisplay = isPrimaryOwner
+                  ? ['All Access']
+                  : meta?.permissions ?? defaultPermissionsForRole(m.role === 'owner' ? 'admin' : 'staff');
                 return (
                   <tr key={m.id}>
                     <td className="py-2.5 pr-3 font-medium text-slate-800">
                       {m.full_name || 'Unnamed User'}
                     </td>
-                    <td className="py-2.5 pr-3 font-mono text-xs text-slate-500">
-                      {m.user_id}
+                    <td className="py-2.5 pr-3 text-xs text-slate-600">
+                      {meta?.email || (isPrimaryOwner ? shop?.email || 'Owner Account' : 'Linked Account')}
                     </td>
                     <td className="py-2.5 pr-3">
                       <span
                         className={`inline-block px-2 py-0.5 rounded text-xs font-semibold uppercase ${
-                          m.role === 'owner'
+                          roleDisplay === 'Admin' || m.role === 'owner'
                             ? 'bg-navy-900 text-gold-400'
                             : 'bg-slate-100 text-slate-700'
                         }`}
                       >
-                        {m.role}
+                        {roleDisplay}
                       </span>
+                    </td>
+                    <td className="py-2.5 pr-3 text-xs text-slate-600 max-w-xs truncate">
+                      {permsDisplay.join(', ')}
                     </td>
                     <td className="py-2.5 pr-3">
                       <span
@@ -460,17 +681,27 @@ export const BusinessSettingsPage: React.FC = () => {
                         {m.is_active ? 'Active' : 'Disabled'}
                       </span>
                     </td>
-                    <td className="py-2.5 text-right">
+                    <td className="py-2.5 text-right space-x-2 whitespace-nowrap">
                       {isPrimaryOwner ? (
                         <span className="text-xs text-slate-400">Primary Owner</span>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => void toggleMemberActive(m)}
-                          className="text-xs font-semibold text-navy-800 hover:underline cursor-pointer"
-                        >
-                          {m.is_active ? 'Disable' : 'Enable'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditMember(m)}
+                            className="text-xs font-semibold text-navy-800 hover:underline cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 inline mr-0.5" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleMemberActive(m)}
+                            className="text-xs font-semibold text-red-700 hover:underline cursor-pointer"
+                          >
+                            {m.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>
@@ -480,6 +711,101 @@ export const BusinessSettingsPage: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Edit Staff Modal */}
+      {editingMember && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-navy-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm">Edit Staff Access</div>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="p-1 rounded hover:bg-navy-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveEditMember(e)} className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Staff Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editMemberName}
+                    onChange={(e) => setEditMemberName(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Role</label>
+                  <select
+                    value={editMemberRole}
+                    onChange={(e) => {
+                      const r = e.target.value as StaffRoleChoice;
+                      setEditMemberRole(r);
+                      setEditMemberPerms(defaultPermissionsForRole(r));
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  >
+                    <option value="staff">Staff</option>
+                    <option value="manager">Manager</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-slate-700 mb-1.5">Permissions</div>
+                <div className="flex flex-wrap gap-2">
+                  {ALL_PERMISSIONS.map((perm) => {
+                    const checked = editMemberPerms.includes(perm);
+                    return (
+                      <label
+                        key={perm}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer ${
+                          checked
+                            ? 'bg-navy-900 text-white border-navy-900'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setEditMemberPerms((prev) =>
+                              prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+                            )
+                          }
+                          className="hidden"
+                        />
+                        <span>{perm}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingMember(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-lg bg-navy-900 text-white text-sm font-semibold cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

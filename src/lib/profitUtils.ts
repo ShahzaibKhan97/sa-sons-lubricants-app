@@ -1,4 +1,5 @@
 import type { Tables } from '../types/database';
+import type { FifoSaleItemCost } from './fifoUtils';
 
 type ProductStock = Tables<'v_product_stock'>;
 type UnitRow = Tables<'units'>;
@@ -42,15 +43,26 @@ export function getUnitConversionFactor(
   return 1;
 }
 
+/**
+ * Returns the Cost of Goods Sold for a sale item.
+ * RULE 1 (Old Bill Protection): Always prefers the immutable `cost_price` snapshot
+ * saved on `transaction_items` at the time of sale, falling back to FIFO/product cost
+ * only for legacy rows where `cost_price` is 0.
+ */
 export function getItemCostOfGoods(
   item: TxItemRow,
   products: ProductStock[],
   units: UnitRow[],
-  conversions: ConversionRow[]
+  conversions: ConversionRow[],
+  fifoItemCosts?: Map<string, FifoSaleItemCost>
 ): number {
   const storedCost = Number(item.cost_price ?? 0);
   if (storedCost > 0) {
     return Number(item.quantity || 0) * storedCost;
+  }
+  const fifo = fifoItemCosts?.get(item.id);
+  if (fifo) {
+    return fifo.totalCost;
   }
   const prod = products.find((p) => p.id === item.product_id);
   if (!prod) return 0;
@@ -63,59 +75,192 @@ export interface ProfitSummary {
   cashSales: number;
   creditSales: number;
   cogs: number;
+  realizedRevenue: number;
+  realizedCogs: number;
+  realizedGrossProfit: number;
   expenses: number;
-  netProfit: number;
+  netProfit: number; // Cash-basis Net Profit = realizedGrossProfit - expenses
+  accrualNetProfit: number; // Full-bill Net Profit = totalSales - cogs - expenses
   cashFromSales: number;
   cashFromCreditPayments: number;
   totalCashReceived: number;
 }
 
+/**
+ * Computes both full-bill (accrual) and cash-basis realized profit for a date range.
+ * RULE 2: Unpaid credit sales are NOT counted in realized profit. When a partial or full
+ * payment is received against a credit sale, revenue and its proportional FIFO COGS are
+ * recognized only for the collected portion.
+ */
 export function computeProfitSummary(params: {
-  sales: TxRow[];
-  saleItems: TxItemRow[];
-  expenses: ExpenseRow[];
-  creditPayments: PaymentRow[];
+  sales: TxRow[]; // Sales in the selected period
+  saleItems: TxItemRow[]; // Items for `sales` (or all sales if `allSales` is provided)
+  expenses: ExpenseRow[]; // Expenses in the selected period
+  creditPayments: PaymentRow[]; // Active customer payments received in the selected period
   products: ProductStock[];
   units: UnitRow[];
   conversions: ConversionRow[];
+  fifoItemCosts?: Map<string, FifoSaleItemCost>;
+  allSales?: TxRow[]; // Optional full history of posted sales for cross-date credit payment matching
+  allCreditPayments?: PaymentRow[]; // Optional full history of customer payments
 }): ProfitSummary {
-  const { sales, saleItems, expenses, creditPayments, products, units, conversions } = params;
+  const {
+    sales,
+    saleItems,
+    expenses,
+    creditPayments,
+    products,
+    units,
+    conversions,
+    fifoItemCosts,
+    allSales,
+    allCreditPayments,
+  } = params;
 
   const postedSales = sales.filter((s) => s.transaction_type === 'sale' && s.status === 'posted');
   const postedSaleIds = new Set(postedSales.map((s) => s.id));
+
+  // Build COGS map per transaction
+  const cogsByTx = new Map<string, number>();
+  for (const item of saleItems) {
+    const itemCost = getItemCostOfGoods(item, products, units, conversions, fifoItemCosts);
+    cogsByTx.set(item.transaction_id, (cogsByTx.get(item.transaction_id) ?? 0) + itemCost);
+  }
 
   let totalSales = 0;
   let cashSales = 0;
   let creditSales = 0;
   let cashFromSales = 0;
+  let cogs = 0;
+  let realizedRevenueFromSalesInPeriod = 0;
+  let realizedCogsFromSalesInPeriod = 0;
 
   for (const s of postedSales) {
     const amt = Number(s.total_amount || 0);
     const paid = Number(s.paid_amount || 0);
+    const txCogs = cogsByTx.get(s.id) ?? 0;
     totalSales += amt;
+    cogs += txCogs;
+
     if (s.bill_type === 'cash') {
+      const cashCollected = paid > 0 ? paid : amt;
       cashSales += amt;
-      // Legacy cash bills might have paid_amount=0 if saved before fix; treat bill_type='cash' paid as paid_amount > 0 ? paid_amount : amt
-      cashFromSales += paid > 0 ? paid : amt;
+      cashFromSales += cashCollected;
+      realizedRevenueFromSalesInPeriod += cashCollected;
+      realizedCogsFromSalesInPeriod += txCogs;
     } else {
       creditSales += amt;
-      cashFromSales += paid;
+      // Only upfront advance paid on the bill itself is realized at sale time
+      const upfrontPaid = Math.min(amt, Math.max(0, paid));
+      cashFromSales += upfrontPaid;
+      if (upfrontPaid > 0 && amt > 0) {
+        const ratio = upfrontPaid / amt;
+        realizedRevenueFromSalesInPeriod += upfrontPaid;
+        realizedCogsFromSalesInPeriod += txCogs * ratio;
+      }
     }
   }
 
-  let cogs = 0;
-  for (const item of saleItems) {
-    if (!postedSaleIds.has(item.transaction_id)) continue;
-    cogs += getItemCostOfGoods(item, products, units, conversions);
+  // Allocate customer credit payments received in this period to credit bills
+  // so partial/full collections recognize proportional FIFO COGS & profit.
+  const activePeriodPayments = creditPayments.filter(
+    (p) => p.status === 'active' && p.payment_type === 'received'
+  );
+  const cashFromCreditPayments = activePeriodPayments.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0
+  );
+
+  // Build chronological credit bills per customer for accurate cost-ratio allocation
+  const universeSales = (allSales ?? postedSales).filter(
+    (s) => s.transaction_type === 'sale' && s.status === 'posted' && s.bill_type !== 'cash'
+  );
+  const universePayments = (allCreditPayments ?? activePeriodPayments).filter(
+    (p) => p.status === 'active' && p.payment_type === 'received'
+  );
+
+  const billsByParty = new Map<
+    string,
+    Array<{ id: string; total: number; cogs: number; remainingUnpaid: number }>
+  >();
+
+  const sortedCreditBills = [...universeSales].sort((a, b) => {
+    const d = a.transaction_date.localeCompare(b.transaction_date);
+    return d !== 0 ? d : a.created_at.localeCompare(b.created_at);
+  });
+
+  for (const b of sortedCreditBills) {
+    if (!b.party_id) continue;
+    const total = Number(b.total_amount || 0);
+    const upfront = Math.min(total, Math.max(0, Number(b.paid_amount || 0)));
+    const list = billsByParty.get(b.party_id) ?? [];
+    list.push({
+      id: b.id,
+      total,
+      cogs: cogsByTx.get(b.id) ?? 0,
+      remainingUnpaid: Math.max(0, total - upfront),
+    });
+    billsByParty.set(b.party_id, list);
   }
 
+  const periodPaymentIds = new Set(activePeriodPayments.map((p) => p.id));
+  const sortedPayments = [...universePayments].sort((a, b) => {
+    const d = a.payment_date.localeCompare(b.payment_date);
+    return d !== 0 ? d : a.created_at.localeCompare(b.created_at);
+  });
+
+  let realizedRevenueFromPayments = 0;
+  let realizedCogsFromPayments = 0;
+
+  for (const p of sortedPayments) {
+    let amtLeft = Number(p.amount || 0);
+    if (amtLeft <= 0) continue;
+
+    const isInPeriod = periodPaymentIds.has(p.id);
+    const partyBills = billsByParty.get(p.party_id) ?? [];
+
+    // First try linked bill if transaction_id is set
+    if (p.transaction_id) {
+      const target = partyBills.find((b) => b.id === p.transaction_id);
+      if (target && target.remainingUnpaid > 0 && target.total > 0) {
+        const applied = Math.min(target.remainingUnpaid, amtLeft);
+        target.remainingUnpaid -= applied;
+        amtLeft -= applied;
+        if (isInPeriod) {
+          realizedRevenueFromPayments += applied;
+          realizedCogsFromPayments += target.cogs * (applied / target.total);
+        }
+      }
+    }
+
+    // Allocate any remaining payment amount oldest-first across unpaid bills
+    for (const bill of partyBills) {
+      if (amtLeft <= 1e-6) break;
+      if (bill.remainingUnpaid <= 1e-6 || bill.total <= 0) continue;
+      const applied = Math.min(bill.remainingUnpaid, amtLeft);
+      bill.remainingUnpaid -= applied;
+      amtLeft -= applied;
+      if (isInPeriod) {
+        realizedRevenueFromPayments += applied;
+        realizedCogsFromPayments += bill.cogs * (applied / bill.total);
+      }
+    }
+
+    // If customer paid an advance beyond existing bills, recognize cash received with 0 COGS
+    if (amtLeft > 1e-6 && isInPeriod) {
+      realizedRevenueFromPayments += amtLeft;
+    }
+  }
+
+  // Avoid unused variable warning
+  void postedSaleIds;
+
   const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-
-  const cashFromCreditPayments = creditPayments
-    .filter((p) => p.status === 'active' && p.payment_type === 'received')
-    .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-  const netProfit = totalSales - cogs - totalExpenses;
+  const realizedRevenue = realizedRevenueFromSalesInPeriod + realizedRevenueFromPayments;
+  const realizedCogs = realizedCogsFromSalesInPeriod + realizedCogsFromPayments;
+  const realizedGrossProfit = realizedRevenue - realizedCogs;
+  const netProfit = realizedGrossProfit - totalExpenses;
+  const accrualNetProfit = totalSales - cogs - totalExpenses;
   const totalCashReceived = cashFromSales + cashFromCreditPayments;
 
   return {
@@ -123,8 +268,12 @@ export function computeProfitSummary(params: {
     cashSales,
     creditSales,
     cogs,
+    realizedRevenue,
+    realizedCogs,
+    realizedGrossProfit,
     expenses: totalExpenses,
     netProfit,
+    accrualNetProfit,
     cashFromSales,
     cashFromCreditPayments,
     totalCashReceived,

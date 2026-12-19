@@ -11,10 +11,19 @@ import {
   X,
 } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
+import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
 import { SimpleCalculator } from '../components/SimpleCalculator';
 import { useAuth } from '../context/AuthContext';
+import {
+  computeFifoLedger,
+  estimateFifoCostForDraftLine,
+} from '../lib/fifoUtils';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
+import {
+  getCustomerBillBalanceBreakdown,
+  getCustomerCurrentBalance,
+} from '../lib/ledgerUtils';
 import { getUnitConversionFactor } from '../lib/profitUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
@@ -25,6 +34,7 @@ type StockProduct = Tables<'v_product_stock'>;
 type PartyRow = Tables<'parties'>;
 type UnitRow = Tables<'units'>;
 type ConversionRow = Tables<'product_unit_conversions'>;
+type LedgerRow = Tables<'party_ledger_entries'>;
 
 interface DraftLine {
   key: string;
@@ -43,6 +53,7 @@ export const SalesPage: React.FC = () => {
   const [customers, setCustomers] = useState<PartyRow[]>([]);
   const [units, setUnits] = useState<UnitRow[]>([]);
   const [conversions, setConversions] = useState<ConversionRow[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
@@ -63,19 +74,22 @@ export const SalesPage: React.FC = () => {
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // Quick Add Customer inline
+  // Quick Add Customer & Searchable Customer Dropdown
   const [quickAddCust, setQuickAddCust] = useState(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
 
   // View / Print / Export Bill Modal
   const [viewTx, setViewTx] = useState<TxRow | null>(null);
   const [viewItems, setViewItems] = useState<TxItemRow[]>([]);
+  const [showUnitPrice, setShowUnitPrice] = useState(true);
 
   const loadAll = async () => {
     if (!shop) return;
     setLoading(true);
-    const [salesRes, prodRes, partyRes, unitRes, convRes] = await Promise.all([
+    const [salesRes, prodRes, partyRes, unitRes, convRes, ledgerRes] = await Promise.all([
       supabase
         .from('business_transactions')
         .select('*')
@@ -105,6 +119,10 @@ export const SalesPage: React.FC = () => {
         .from('product_unit_conversions')
         .select('*')
         .eq('shop_id', shop.id),
+      supabase
+        .from('party_ledger_entries')
+        .select('*')
+        .eq('shop_id', shop.id),
     ]);
 
     setSales(salesRes.data ?? []);
@@ -112,6 +130,7 @@ export const SalesPage: React.FC = () => {
     setCustomers(partyRes.data ?? []);
     setUnits(unitRes.data ?? []);
     setConversions(convRes.data ?? []);
+    setLedgerEntries(ledgerRes.data ?? []);
     setLoading(false);
   };
 
@@ -159,7 +178,8 @@ export const SalesPage: React.FC = () => {
       return (
         s.invoice_number.toLowerCase().includes(q) ||
         (s.customer_name ?? '').toLowerCase().includes(q) ||
-        partyName.toLowerCase().includes(q)
+        partyName.toLowerCase().includes(q) ||
+        (s.notes ?? '').toLowerCase().includes(q)
       );
     });
   }, [sales, typeFilter, search, partyMap]);
@@ -183,6 +203,8 @@ export const SalesPage: React.FC = () => {
     setNotes('');
     setLines([emptyLine()]);
     setQuickAddCust(false);
+    setCustomerSearch('');
+    setCustomerDropdownOpen(false);
     setFeedback(null);
     setModalOpen(true);
   };
@@ -213,6 +235,8 @@ export const SalesPage: React.FC = () => {
       }))
     );
     setQuickAddCust(false);
+    setCustomerSearch(tx.party_id ? partyMap.get(tx.party_id)?.name ?? '' : '');
+    setCustomerDropdownOpen(false);
     setFeedback(null);
     setModalOpen(true);
   };
@@ -289,6 +313,8 @@ export const SalesPage: React.FC = () => {
     setCustomers((prev) => [...prev, data].sort((a, b) => a.name.localeCompare(b.name)));
     setPartyId(data.id);
     setCustomerName(data.name);
+    setCustomerSearch(data.name);
+    setCustomerDropdownOpen(false);
     setNewCustName('');
     setNewCustPhone('');
     setQuickAddCust(false);
@@ -300,7 +326,7 @@ export const SalesPage: React.FC = () => {
     setFeedback(null);
 
     if (billType === 'credit' && !partyId) {
-      setFeedback({ type: 'error', text: 'Credit (Udhar) sale requires selecting or adding a customer.' });
+      setFeedback({ type: 'error', text: 'Credit sale requires selecting or adding a customer.' });
       return;
     }
 
@@ -403,13 +429,71 @@ export const SalesPage: React.FC = () => {
       txId = inserted.id;
     }
 
+    // Compute FIFO cost from oldest remaining stock batches
+    const [allTxRes, allMovRes] = await Promise.all([
+      supabase
+        .from('business_transactions')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .eq('status', 'posted'),
+      supabase
+        .from('stock_movements')
+        .select('*')
+        .eq('shop_id', shop.id),
+    ]);
+    const allPostedTx = (allTxRes.data ?? []).filter((t) => t.id !== editingTx?.id);
+    let allTxItems: TxItemRow[] = [];
+    if (allPostedTx.length > 0) {
+      const { data } = await supabase
+        .from('transaction_items')
+        .select('*')
+        .in(
+          'transaction_id',
+          allPostedTx.map((t) => t.id)
+        );
+      allTxItems = data ?? [];
+    }
+    const fifoResult = computeFifoLedger({
+      products,
+      units,
+      conversions,
+      transactions: allPostedTx,
+      transactionItems: allTxItems,
+      stockMovements: allMovRes.data ?? [],
+    });
+    // Track remaining batches across multiple lines of the same product in this bill
+    const workingBatchesByProduct = new Map(
+      Array.from(fifoResult.batchesByProduct.entries()).map(([pid, list]) => [
+        pid,
+        list.map((b) => ({ ...b })),
+      ])
+    );
+
     const itemRows = validLines.map((l) => {
       const prod = productMap.get(l.product_id);
       const qty = Number(l.quantity);
       const lineTotal = Number(Number(l.selling_price || 0).toFixed(2));
       const unitPrice = qty > 0 ? Number((lineTotal / qty).toFixed(4)) : 0;
       const factor = getUnitConversionFactor(prod, l.unit_id, units, conversions);
-      const costPerSoldUnit = Number((Number(prod?.purchase_price || 0) * factor).toFixed(4));
+      const qtyBase = qty * factor;
+
+      const prodBatches = workingBatchesByProduct.get(l.product_id) ?? [];
+      const fifoTotalCost = estimateFifoCostForDraftLine(
+        prodBatches,
+        qtyBase,
+        Number(prod?.purchase_price || 0)
+      );
+      // Deduct from workingBatches so subsequent lines in same bill consume next batch
+      let remToDeduct = qtyBase;
+      for (const b of prodBatches) {
+        if (remToDeduct <= 1e-9) break;
+        if (b.remainingQtyBase <= 1e-9) continue;
+        const take = Math.min(b.remainingQtyBase, remToDeduct);
+        b.remainingQtyBase = Math.max(0, b.remainingQtyBase - take);
+        remToDeduct -= take;
+      }
+
+      const costPerSoldUnit = qty > 0 ? Number((fifoTotalCost / qty).toFixed(4)) : 0;
 
       return {
         transaction_id: txId,
@@ -469,12 +553,17 @@ export const SalesPage: React.FC = () => {
   };
 
   const viewParty = viewTx?.party_id ? partyMap.get(viewTx.party_id) : undefined;
-  const viewPaid = viewTx
-    ? viewTx.bill_type === 'cash' && Number(viewTx.paid_amount) === 0
-      ? Number(viewTx.total_amount)
-      : Number(viewTx.paid_amount)
-    : 0;
-  const viewRemaining = viewTx ? Math.max(0, Number(viewTx.total_amount) - viewPaid) : 0;
+  const viewBreakdown = viewTx
+    ? getCustomerBillBalanceBreakdown(ledgerEntries, viewTx)
+    : { previousPending: 0, todayBill: 0, paidToday: 0, remainingToday: 0, totalOutstanding: 0 };
+
+  const draftPrevPending = useMemo(() => {
+    if (billType !== 'credit' || !partyId) return 0;
+    return getCustomerCurrentBalance(ledgerEntries, partyId, editingTx?.id);
+  }, [billType, partyId, ledgerEntries, editingTx?.id]);
+  const draftPaidToday = billType === 'cash' ? computedTotal : Math.min(computedTotal, Math.max(0, Number(advancePaid || 0)));
+  const draftRemainingToday = Math.max(0, computedTotal - draftPaidToday);
+  const draftTotalOutstanding = draftPrevPending + draftRemainingToday;
 
   return (
     <div className="space-y-5">
@@ -541,7 +630,7 @@ export const SalesPage: React.FC = () => {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {t === 'all' ? 'All Sales' : t === 'cash' ? 'Cash Sales' : 'Credit (Udhar)'}
+              {t === 'all' ? 'All Sales' : t === 'cash' ? 'Cash Sales' : 'Credit Sales'}
             </button>
           ))}
         </div>
@@ -557,6 +646,7 @@ export const SalesPage: React.FC = () => {
                 <th className="px-4 py-3">Date</th>
                 <th className="px-4 py-3">Customer</th>
                 <th className="px-4 py-3">Type</th>
+                <th className="px-4 py-3">Description</th>
                 <th className="px-4 py-3 text-right">Total</th>
                 <th className="px-4 py-3 text-right">Paid</th>
                 <th className="px-4 py-3 text-right">Balance</th>
@@ -566,13 +656,13 @@ export const SalesPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                     Loading sales...
                   </td>
                 </tr>
               ) : filteredSales.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
                     No sales recorded yet. Click &quot;New Sale&quot; to make a bill.
                   </td>
                 </tr>
@@ -604,6 +694,9 @@ export const SalesPage: React.FC = () => {
                         >
                           {s.bill_type}
                         </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <DescriptionCell text={s.notes} />
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-navy-900">
                         {formatCurrency(s.total_amount)}
@@ -703,7 +796,7 @@ export const SalesPage: React.FC = () => {
                           : 'bg-white text-slate-700 border-slate-300'
                       }`}
                     >
-                      Credit (Udhar)
+                      Credit Sale
                     </button>
                   </div>
                 </div>
@@ -784,19 +877,89 @@ export const SalesPage: React.FC = () => {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <select
-                        value={partyId}
-                        onChange={(e) => setPartyId(e.target.value)}
-                        required
-                        className="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                      >
-                        <option value="">-- Choose Customer --</option>
-                        {customers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name} {c.phone ? `(${c.phone})` : ''}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="relative">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={customerSearch}
+                            onFocus={() => setCustomerDropdownOpen(true)}
+                            onChange={(e) => {
+                              setCustomerSearch(e.target.value);
+                              setCustomerDropdownOpen(true);
+                              if (!e.target.value.trim()) {
+                                setPartyId('');
+                              }
+                            }}
+                            placeholder="Search customer by name or phone..."
+                            className="w-full pl-9 pr-8 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gold-500"
+                          />
+                          {(customerSearch || partyId) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomerSearch('');
+                                setPartyId('');
+                                setCustomerDropdownOpen(true);
+                              }}
+                              aria-label="Clear customer"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {customerDropdownOpen && (
+                          <div className="absolute z-30 mt-1 w-full max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-lg divide-y divide-slate-100">
+                            {customers
+                              .filter((c) => {
+                                const q = customerSearch.trim().toLowerCase();
+                                if (!q) return true;
+                                return (
+                                  c.name.toLowerCase().includes(q) ||
+                                  (c.phone ?? '').toLowerCase().includes(q)
+                                );
+                              })
+                              .map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setPartyId(c.id);
+                                    setCustomerSearch(`${c.name}${c.phone ? ` (${c.phone})` : ''}`);
+                                    setCustomerDropdownOpen(false);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 text-sm hover:bg-slate-50 cursor-pointer flex items-center justify-between ${
+                                    partyId === c.id ? 'bg-navy-900 text-white hover:bg-navy-900' : 'text-slate-800'
+                                  }`}
+                                >
+                                  <span className="font-medium truncate">{c.name}</span>
+                                  {c.phone && (
+                                    <span
+                                      className={`text-xs ml-2 shrink-0 ${
+                                        partyId === c.id ? 'text-gold-300' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {c.phone}
+                                    </span>
+                                  )}
+                                </button>
+                              ))}
+                            {customers.filter((c) => {
+                              const q = customerSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                c.name.toLowerCase().includes(q) ||
+                                (c.phone ?? '').toLowerCase().includes(q)
+                              );
+                            }).length === 0 && (
+                              <div className="px-3 py-2.5 text-xs text-slate-500 text-center">
+                                No matching customer found. Click &quot;+ New Customer&quot; to add.
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <div>
                         <input
                           type="number"
@@ -808,8 +971,33 @@ export const SalesPage: React.FC = () => {
                           className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
                         />
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          Amount paid upfront (leave 0 if full Udhar)
+                          Amount paid upfront (leave 0 if full Credit)
                         </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {partyId && (
+                    <div className="bg-white border border-amber-200 rounded-lg p-3 grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                      <div>
+                        <div className="text-slate-500">Previous Pending</div>
+                        <div className="font-bold text-navy-900">{formatCurrency(draftPrevPending)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">Today&apos;s Bill</div>
+                        <div className="font-bold text-navy-900">{formatCurrency(computedTotal)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">Paid Today</div>
+                        <div className="font-bold text-emerald-700">{formatCurrency(draftPaidToday)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500">Remaining Today</div>
+                        <div className="font-bold text-amber-700">{formatCurrency(draftRemainingToday)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-500 font-semibold">Total Outstanding</div>
+                        <div className="font-extrabold text-red-700">{formatCurrency(draftTotalOutstanding)}</div>
                       </div>
                     </div>
                   )}
@@ -982,6 +1170,20 @@ export const SalesPage: React.FC = () => {
                 })}
               </div>
 
+              {/* Description (Optional) */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Description / Purpose (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="e.g., Oil supplied for generator, Workshop delivery, Special customer order..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+
               {/* Total & Save */}
               <div className="border-t border-slate-200 pt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                 <div>
@@ -1028,13 +1230,24 @@ export const SalesPage: React.FC = () => {
             </div>
 
             <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
-              <DocumentActionsBar
-                targetRef={billPrintRef}
-                fileName={`Bill-${viewTx.invoice_number}`}
-                recipientName={viewParty?.name || viewTx.customer_name || 'Customer'}
-                recipientPhone={viewParty?.whatsapp_number || viewParty?.phone}
-                whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\nBill #: ${viewTx.invoice_number}\nDate: ${formatDateDisplay(viewTx.transaction_date)}\nTotal: ${formatCurrency(viewTx.total_amount)}\nPaid: ${formatCurrency(viewPaid)}\nRemaining: ${formatCurrency(viewRemaining)}`}
-              />
+              <div className="no-print flex flex-wrap items-center justify-between gap-3">
+                <DocumentActionsBar
+                  targetRef={billPrintRef}
+                  fileName={`Bill-${viewTx.invoice_number}`}
+                  recipientName={viewParty?.name || viewTx.customer_name || 'Customer'}
+                  recipientPhone={viewParty?.whatsapp_number || viewParty?.phone}
+                  whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\nBill #: ${viewTx.invoice_number}\nDate: ${formatDateDisplay(viewTx.transaction_date)}\n${viewTx.party_id ? `Previous Pending: ${formatCurrency(viewBreakdown.previousPending)}\n` : ''}Today's Bill: ${formatCurrency(viewBreakdown.todayBill)}\nPaid Today: ${formatCurrency(viewBreakdown.paidToday)}\nRemaining Today: ${formatCurrency(viewBreakdown.remainingToday)}\n*Total Outstanding Balance: ${formatCurrency(viewBreakdown.totalOutstanding)}*`}
+                />
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-navy-900 bg-slate-100 border border-slate-300 rounded-lg px-3 py-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showUnitPrice}
+                    onChange={(e) => setShowUnitPrice(e.target.checked)}
+                    className="w-4 h-4 accent-navy-900 cursor-pointer"
+                  />
+                  <span>Show Unit Price on Bill</span>
+                </label>
+              </div>
 
               <div
                 ref={billPrintRef}
@@ -1043,7 +1256,7 @@ export const SalesPage: React.FC = () => {
                 <BusinessHeader
                   shop={shop}
                   logoUrl={logoUrl}
-                  documentTitle={viewTx.bill_type === 'credit' ? 'CREDIT BILL (UDHAR)' : 'CASH BILL'}
+                  documentTitle={viewTx.bill_type === 'credit' ? 'CREDIT BILL' : 'CASH BILL'}
                   documentMeta={`Bill #: ${viewTx.invoice_number}`}
                 />
 
@@ -1064,7 +1277,7 @@ export const SalesPage: React.FC = () => {
                     <div className="mt-0.5">
                       Payment:{' '}
                       <strong className="uppercase">
-                        {viewTx.bill_type === 'credit' ? 'Credit (Udhar)' : 'Cash'}
+                        {viewTx.bill_type === 'credit' ? 'Credit' : 'Cash'}
                       </strong>
                     </div>
                   </div>
@@ -1075,7 +1288,8 @@ export const SalesPage: React.FC = () => {
                     <tr>
                       <th className="px-3 py-2 text-left">Product</th>
                       <th className="px-3 py-2 text-right">Qty</th>
-                      <th className="px-3 py-2 text-right">Unit Price</th>
+                      <th className="px-3 py-2 text-left">Unit</th>
+                      {showUnitPrice && <th className="px-3 py-2 text-right">Unit Price</th>}
                       <th className="px-3 py-2 text-right">Total</th>
                     </tr>
                   </thead>
@@ -1089,11 +1303,16 @@ export const SalesPage: React.FC = () => {
                             {prod?.name || 'Product'}
                           </td>
                           <td className="px-3 py-2 text-right">
-                            {formatNumber(it.quantity)} {u?.short_name || u?.name || ''}
+                            {formatNumber(it.quantity)}
                           </td>
-                          <td className="px-3 py-2 text-right">
-                            {formatCurrency(it.unit_price)}
+                          <td className="px-3 py-2 text-left">
+                            {u?.short_name || u?.name || ''}
                           </td>
+                          {showUnitPrice && (
+                            <td className="px-3 py-2 text-right">
+                              {formatCurrency(it.unit_price)}
+                            </td>
+                          )}
                           <td className="px-3 py-2 text-right font-bold">
                             {formatCurrency(it.line_total)}
                           </td>
@@ -1103,21 +1322,44 @@ export const SalesPage: React.FC = () => {
                   </tbody>
                 </table>
 
-                <div className="border-t border-slate-200 pt-3 space-y-1 text-sm max-w-xs ml-auto">
+                {viewTx.notes && (
+                  <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="font-semibold text-navy-900">Description: </span>
+                    {viewTx.notes}
+                  </div>
+                )}
+
+                <div className="border-t border-slate-200 pt-3 space-y-1.5 text-sm max-w-sm ml-auto">
+                  {viewTx.party_id && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Previous Pending Balance</span>
+                      <span className="font-bold text-slate-800">
+                        {formatCurrency(viewBreakdown.previousPending)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Total Amount</span>
+                    <span className="text-slate-600">Today&apos;s Bill Amount</span>
                     <span className="font-extrabold text-navy-900">
-                      {formatCurrency(viewTx.total_amount)}
+                      {formatCurrency(viewBreakdown.todayBill)}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Paid Amount</span>
-                    <span className="font-bold text-emerald-700">{formatCurrency(viewPaid)}</span>
+                    <span className="text-slate-600">Amount Paid Today</span>
+                    <span className="font-bold text-emerald-700">
+                      {formatCurrency(viewBreakdown.paidToday)}
+                    </span>
                   </div>
-                  <div className="flex justify-between border-t border-slate-200 pt-1">
-                    <span className="font-semibold text-slate-700">Remaining Balance</span>
-                    <span className="font-extrabold text-amber-700">
-                      {formatCurrency(viewRemaining)}
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Remaining from Today&apos;s Bill</span>
+                    <span className="font-bold text-amber-700">
+                      {formatCurrency(viewBreakdown.remainingToday)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-t-2 border-navy-900 pt-1.5">
+                    <span className="font-bold text-navy-900">Total Outstanding Balance</span>
+                    <span className="font-extrabold text-red-700 text-base">
+                      {formatCurrency(viewBreakdown.totalOutstanding)}
                     </span>
                   </div>
                 </div>

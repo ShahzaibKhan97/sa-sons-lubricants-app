@@ -2,9 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Ban, Edit3, Eye, Plus, Search, ShoppingCart, Trash2, X } from 'lucide-react';
 import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
+import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
+import {
+  getSupplierBillBalanceBreakdown,
+  getSupplierCurrentPayable,
+} from '../lib/ledgerUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
 
@@ -14,6 +19,7 @@ type StockProduct = Tables<'v_product_stock'>;
 type PartyRow = Tables<'parties'>;
 type UnitRow = Tables<'units'>;
 type ConversionRow = Tables<'product_unit_conversions'>;
+type LedgerRow = Tables<'party_ledger_entries'>;
 
 interface DraftLine {
   key: string;
@@ -33,6 +39,7 @@ export const PurchasesPage: React.FC = () => {
   const [suppliers, setSuppliers] = useState<PartyRow[]>([]);
   const [units, setUnits] = useState<UnitRow[]>([]);
   const [conversions, setConversions] = useState<ConversionRow[]>([]);
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
@@ -45,6 +52,7 @@ export const PurchasesPage: React.FC = () => {
   const [partyId, setPartyId] = useState('');
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [txTime, setTxTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [dueDate, setDueDate] = useState('');
   const [discount, setDiscount] = useState('0');
   const [tax, setTax] = useState('0');
   const [paidInput, setPaidInput] = useState('0');
@@ -55,11 +63,12 @@ export const PurchasesPage: React.FC = () => {
 
   const [viewTx, setViewTx] = useState<TxRow | null>(null);
   const [viewItems, setViewItems] = useState<TxItemRow[]>([]);
+  const [showUnitPrice, setShowUnitPrice] = useState(true);
 
   const loadAll = async () => {
     if (!shop || !isOwner) return;
     setLoading(true);
-    const [purRes, prodRes, supRes, unitRes, convRes] = await Promise.all([
+    const [purRes, prodRes, supRes, unitRes, convRes, ledgerRes] = await Promise.all([
       supabase
         .from('business_transactions')
         .select('*')
@@ -88,6 +97,10 @@ export const PurchasesPage: React.FC = () => {
         .from('product_unit_conversions')
         .select('*')
         .eq('shop_id', shop.id),
+      supabase
+        .from('party_ledger_entries')
+        .select('*')
+        .eq('shop_id', shop.id),
     ]);
 
     setPurchases(purRes.data ?? []);
@@ -95,6 +108,7 @@ export const PurchasesPage: React.FC = () => {
     setSuppliers(supRes.data ?? []);
     setUnits(unitRes.data ?? []);
     setConversions(convRes.data ?? []);
+    setLedgerEntries(ledgerRes.data ?? []);
     setLoading(false);
   };
 
@@ -180,6 +194,7 @@ export const PurchasesPage: React.FC = () => {
     setPartyId(suppliers[0]?.id ?? '');
     setTxDate(new Date().toISOString().slice(0, 10));
     setTxTime(new Date().toTimeString().slice(0, 5));
+    setDueDate('');
     setDiscount('0');
     setTax('0');
     setPaidInput('0');
@@ -196,6 +211,7 @@ export const PurchasesPage: React.FC = () => {
     setPartyId(tx.party_id ?? '');
     setTxDate(tx.transaction_date);
     setTxTime((tx.transaction_time || '12:00:00').slice(0, 5));
+    setDueDate(tx.due_date ?? '');
     setDiscount(String(tx.discount ?? 0));
     setTax(String(tx.tax ?? 0));
     setPaidInput(String(tx.paid_amount ?? 0));
@@ -266,6 +282,7 @@ export const PurchasesPage: React.FC = () => {
           invoice_number: 'PENDING',
           transaction_date: txDate,
           transaction_time: timeVal,
+          due_date: dueDate || null,
           subtotal: computedSubtotal,
           discount: Number(discount || 0),
           tax: Number(tax || 0),
@@ -324,6 +341,7 @@ export const PurchasesPage: React.FC = () => {
         bill_type: paidNum >= computedTotal ? 'cash' : 'credit',
         transaction_date: txDate,
         transaction_time: timeVal,
+        due_date: dueDate || null,
         subtotal: computedSubtotal,
         discount: Number(discount || 0),
         tax: Number(tax || 0),
@@ -339,6 +357,22 @@ export const PurchasesPage: React.FC = () => {
       setFeedback({ type: 'error', text: postErr?.message ?? 'Failed to save purchase.' });
       setSaving(false);
       return;
+    }
+
+    if (targetStatus === 'posted') {
+      // Only set default purchase_price if product had 0; never overwrite older batch purchase rates (FIFO)
+      for (const l of validLines) {
+        const prod = productMap.get(l.product_id);
+        const factor = getConversionFactor(prod, l.unit_id);
+        const unitCost = Number(l.unit_price || 0);
+        if (prod?.id && Number(prod.purchase_price || 0) === 0 && unitCost > 0 && factor > 0) {
+          const baseCost = Number((unitCost / factor).toFixed(2));
+          await supabase
+            .from('products')
+            .update({ purchase_price: baseCost })
+            .eq('id', prod.id);
+        }
+      }
     }
 
     if (targetStatus === 'posted' && !editingTx && paidNum > 0) {
@@ -461,6 +495,7 @@ export const PurchasesPage: React.FC = () => {
                 <th className="py-3 px-4 text-left">Purchase #</th>
                 <th className="py-3 px-3 text-left">Date</th>
                 <th className="py-3 px-3 text-left">Supplier</th>
+                <th className="py-3 px-3 text-left">Description</th>
                 <th className="py-3 px-3 text-right">Total</th>
                 <th className="py-3 px-3 text-right">Paid</th>
                 <th className="py-3 px-3 text-center">Status</th>
@@ -470,13 +505,13 @@ export const PurchasesPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
                     Loading purchases...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
                     No purchase records found.
                   </td>
                 </tr>
@@ -487,6 +522,9 @@ export const PurchasesPage: React.FC = () => {
                     <td className="py-3 px-3 text-slate-600">{formatDateDisplay(tx.transaction_date)}</td>
                     <td className="py-3 px-3 text-slate-800">
                       {(tx.party_id ? supplierMap.get(tx.party_id)?.name : null) || '—'}
+                    </td>
+                    <td className="py-3 px-3 text-xs">
+                      <DescriptionCell text={tx.notes} />
                     </td>
                     <td className="py-3 px-3 text-right font-bold text-navy-900">
                       {formatCurrency(tx.total_amount)}
@@ -597,13 +635,22 @@ export const PurchasesPage: React.FC = () => {
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier Invoice / Notes</label>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Due Date (Optional)</label>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Description / Notes (Optional)</label>
                   <input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Supplier bill reference, transport, or notes"
+                    placeholder="Supplier bill reference, transportation charges, or notes"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
@@ -812,7 +859,43 @@ export const PurchasesPage: React.FC = () => {
                   )}
                 </div>
                 <div className="bg-navy-900 text-white rounded-xl p-4 flex flex-col justify-between">
-                  <div className="flex justify-between text-xs text-slate-300">
+                  <div>
+                    <div className="text-xs text-slate-300 uppercase">Supplier Balance Summary</div>
+                    <div className="mt-2 space-y-1 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-slate-300">Previous Pending:</span>
+                        <span className="font-semibold">
+                          {formatCurrency(getSupplierCurrentPayable(ledgerEntries, partyId, editingTx?.id))}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-300">Today&apos;s Purchase:</span>
+                        <span className="font-semibold">{formatCurrency(computedTotal)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-300">Paid Today:</span>
+                        <span className="font-semibold text-emerald-300">
+                          {formatCurrency(Math.min(computedTotal, Math.max(0, Number(paidInput || 0))))}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-300">Remaining Current Bill:</span>
+                        <span className="font-semibold text-amber-300">
+                          {formatCurrency(Math.max(0, computedTotal - Math.min(computedTotal, Math.max(0, Number(paidInput || 0)))))}
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-t border-navy-700 pt-1 text-sm font-bold text-gold-400">
+                        <span>Total Payable:</span>
+                        <span>
+                          {formatCurrency(
+                            getSupplierCurrentPayable(ledgerEntries, partyId, editingTx?.id) +
+                              Math.max(0, computedTotal - Math.min(computedTotal, Math.max(0, Number(paidInput || 0))))
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-300 mt-2">
                     <span>Subtotal</span>
                     <span>{formatCurrency(computedSubtotal)}</span>
                   </div>
@@ -859,7 +942,16 @@ export const PurchasesPage: React.FC = () => {
           <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="no-print px-5 py-3.5 bg-navy-900 text-white flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-sm">Purchase Record: {viewTx.invoice_number}</div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold bg-navy-800 border border-navy-700 rounded-lg px-2.5 py-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showUnitPrice}
+                    onChange={(e) => setShowUnitPrice(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-gold-500 cursor-pointer"
+                  />
+                  <span>Show Unit Price on Bill</span>
+                </label>
                 <DocumentActionsBar
                   targetRef={printRef}
                   fileName={viewTx.invoice_number}
@@ -899,7 +991,7 @@ export const PurchasesPage: React.FC = () => {
                       <th className="py-2 px-3 text-left">Product</th>
                       <th className="py-2 px-3 text-right">Qty</th>
                       <th className="py-2 px-3 text-left">Unit</th>
-                      <th className="py-2 px-3 text-right">Rate</th>
+                      {showUnitPrice && <th className="py-2 px-3 text-right">Unit Price</th>}
                       <th className="py-2 px-3 text-right">Total</th>
                     </tr>
                   </thead>
@@ -912,7 +1004,9 @@ export const PurchasesPage: React.FC = () => {
                           <td className="py-2 px-3 font-medium text-navy-900">{prod?.name ?? 'Product'}</td>
                           <td className="py-2 px-3 text-right">{formatNumber(it.quantity)}</td>
                           <td className="py-2 px-3">{unit?.short_name || unit?.name || ''}</td>
-                          <td className="py-2 px-3 text-right">{formatCurrency(it.unit_price)}</td>
+                          {showUnitPrice && (
+                            <td className="py-2 px-3 text-right">{formatCurrency(it.unit_price)}</td>
+                          )}
                           <td className="py-2 px-3 text-right font-semibold">{formatCurrency(it.line_total)}</td>
                         </tr>
                       );
@@ -920,15 +1014,42 @@ export const PurchasesPage: React.FC = () => {
                   </tbody>
                 </table>
 
-                <div className="mt-4 text-right space-y-1 text-sm">
-                  <div className="font-extrabold text-base text-navy-900">
-                    Net Purchase Total: {formatCurrency(viewTx.total_amount)}
+                {viewTx.notes && (
+                  <div className="mt-3 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="font-semibold text-navy-900">Description: </span>
+                    {viewTx.notes}
                   </div>
-                  <div className="text-emerald-700">Paid: {formatCurrency(viewTx.paid_amount)}</div>
-                  <div className="text-red-700 font-bold">
-                    Payable: {formatCurrency(Math.max(0, Number(viewTx.total_amount) - Number(viewTx.paid_amount)))}
-                  </div>
-                </div>
+                )}
+
+                {(() => {
+                  const bd = getSupplierBillBalanceBreakdown(ledgerEntries, viewTx);
+                  return (
+                    <div className="mt-4 border-t border-slate-200 pt-3 space-y-1.5 text-sm max-w-sm ml-auto">
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Previous Pending Balance</span>
+                        <span className="font-bold text-slate-800">{formatCurrency(bd.previousPending)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Today&apos;s Purchase Bill</span>
+                        <span className="font-extrabold text-navy-900">{formatCurrency(bd.todayBill)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Amount Paid Today</span>
+                        <span className="font-bold text-emerald-700">{formatCurrency(bd.paidToday)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Remaining from Current Bill</span>
+                        <span className="font-bold text-amber-700">{formatCurrency(bd.remainingToday)}</span>
+                      </div>
+                      <div className="flex justify-between border-t-2 border-navy-900 pt-1.5">
+                        <span className="font-bold text-navy-900">Total Outstanding Payable</span>
+                        <span className="font-extrabold text-red-700 text-base">
+                          {formatCurrency(bd.totalOutstanding)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <AttachmentManager
