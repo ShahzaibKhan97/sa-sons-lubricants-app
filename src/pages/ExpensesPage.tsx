@@ -1,5 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, Wallet, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Paperclip, Plus, Trash2, Wallet, X } from 'lucide-react';
+import { AttachmentManager } from '../components/AttachmentManager';
+import { BusinessHeader } from '../components/BusinessHeader';
+import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -9,7 +13,8 @@ type ExpenseRow = Tables<'expenses'>;
 type CategoryRow = Tables<'expense_categories'>;
 
 export const ExpensesPage: React.FC = () => {
-  const { shop } = useAuth();
+  const { shop, logoUrl, user } = useAuth();
+  const printRef = useRef<HTMLDivElement>(null);
   const [expenses, setExpenses] = useState<ExpenseRow[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -17,11 +22,13 @@ export const ExpensesPage: React.FC = () => {
 
   const [dateFilter, setDateFilter] = useState<'today' | 'month' | 'all'>('month');
   const [modalOpen, setModalOpen] = useState(false);
+  const [receiptExpense, setReceiptExpense] = useState<ExpenseRow | null>(null);
 
   const [categoryId, setCategoryId] = useState('');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
@@ -96,14 +103,18 @@ export const ExpensesPage: React.FC = () => {
     }
 
     setSaving(true);
-    const { error } = await supabase.from('expenses').insert({
-      shop_id: shop.id,
-      category_id: categoryId,
-      amount: amt,
-      description: description.trim() || null,
-      expense_date: expenseDate,
-      payment_method: 'cash',
-    });
+    const { data: createdExp, error } = await supabase
+      .from('expenses')
+      .insert({
+        shop_id: shop.id,
+        category_id: categoryId,
+        amount: amt,
+        description: description.trim() || null,
+        expense_date: expenseDate,
+        payment_method: 'cash',
+      })
+      .select()
+      .single();
     setSaving(false);
 
     if (error) {
@@ -111,11 +122,27 @@ export const ExpensesPage: React.FC = () => {
       return;
     }
 
+    if (createdExp && pendingFiles.length > 0) {
+      await uploadPendingAttachments({
+        shopId: shop.id,
+        userId: user?.id ?? null,
+        files: pendingFiles,
+        recordType: 'expense',
+        recordId: createdExp.id,
+        attachmentType: 'expense_receipt',
+        folder: 'expenses',
+      });
+      setPendingFiles([]);
+    }
+
     setAmount('');
     setDescription('');
     setModalOpen(false);
-    setFeedback({ type: 'success', text: 'Expense added and deducted from net profit.' });
+    setFeedback({ type: 'success', text: 'Expense added and deducted from net profit. Receipt saved.' });
     await loadAll();
+    if (createdExp && pendingFiles.length === 0) {
+      setReceiptExpense(createdExp);
+    }
   };
 
   const handleDelete = async (exp: ExpenseRow) => {
@@ -137,14 +164,22 @@ export const ExpensesPage: React.FC = () => {
             Record Food, Tea, Petrol, Transport, and Shop expenses (auto-deducted from Net Profit).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 bg-navy-900 hover:bg-navy-800 text-white text-sm font-semibold px-4 py-2.5 rounded-lg cursor-pointer"
-        >
-          <Plus className="w-4 h-4 text-gold-400" />
-          Add Expense
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <DocumentActionsBar
+            targetRef={printRef}
+            fileName={`Expenses-${dateFilter}-${today}`}
+            recipientName="Expense Report"
+            whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'} — Expenses (${dateFilter})*\nToday: ${formatCurrency(todayTotal)}\nThis Month: ${formatCurrency(monthTotal)}`}
+          />
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="inline-flex items-center gap-2 bg-navy-900 hover:bg-navy-800 text-white text-sm font-semibold px-4 py-2.5 rounded-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-gold-400" />
+            Add Expense
+          </button>
+        </div>
       </div>
 
       {/* Summary */}
@@ -198,7 +233,15 @@ export const ExpensesPage: React.FC = () => {
       </div>
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+      <div ref={printRef} className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="print-only p-5 border-b border-slate-200">
+          <BusinessHeader
+            shop={shop}
+            logoUrl={logoUrl}
+            documentTitle="EXPENSES REPORT"
+            documentMeta={`Filter: ${dateFilter.toUpperCase()} · ${formatDateDisplay(today)}`}
+          />
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-600">
@@ -207,7 +250,7 @@ export const ExpensesPage: React.FC = () => {
                 <th className="px-4 py-3">Category</th>
                 <th className="px-4 py-3">Description</th>
                 <th className="px-4 py-3 text-right">Amount</th>
-                <th className="px-4 py-3 text-right">Action</th>
+                <th className="no-print px-4 py-3 text-right">Receipt / Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -236,7 +279,16 @@ export const ExpensesPage: React.FC = () => {
                     <td className="px-4 py-3 text-right font-bold text-red-700">
                       {formatCurrency(e.amount)}
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="no-print px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptExpense(e)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-navy-900 text-xs font-semibold cursor-pointer"
+                        title="Upload / View Receipt"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        Receipt
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleDelete(e)}
@@ -324,6 +376,11 @@ export const ExpensesPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
               </div>
+              <PendingFilePicker
+                files={pendingFiles}
+                onChange={setPendingFiles}
+                label="Upload Expense Receipt / Photo / PDF (Optional)"
+              />
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -341,6 +398,37 @@ export const ExpensesPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Expense Receipt Attachment Modal */}
+      {receiptExpense && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-navy-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm">
+                Expense Receipt — {catMap.get(receiptExpense.category_id) || 'Expense'} ({formatCurrency(receiptExpense.amount)})
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptExpense(null)}
+                className="p-1 rounded hover:bg-navy-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="text-xs text-slate-600">
+                Date: <strong>{formatDateDisplay(receiptExpense.expense_date)}</strong>
+                {receiptExpense.description ? ` · ${receiptExpense.description}` : ''}
+              </div>
+              <AttachmentManager
+                recordType="expense"
+                recordId={receiptExpense.id}
+                attachmentType="expense_receipt"
+                folder="expenses"
+              />
+            </div>
           </div>
         </div>
       )}

@@ -10,9 +10,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { SimpleCalculator } from '../components/SimpleCalculator';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -35,6 +38,7 @@ type PartyRow = Tables<'parties'>;
 type UnitRow = Tables<'units'>;
 type ConversionRow = Tables<'product_unit_conversions'>;
 type LedgerRow = Tables<'party_ledger_entries'>;
+type PaymentRow = Tables<'payments'>;
 
 interface DraftLine {
   key: string;
@@ -45,7 +49,7 @@ interface DraftLine {
 }
 
 export const SalesPage: React.FC = () => {
-  const { shop, logoUrl } = useAuth();
+  const { shop, logoUrl, user } = useAuth();
   const billPrintRef = useRef<HTMLDivElement>(null);
 
   const [sales, setSales] = useState<TxRow[]>([]);
@@ -54,6 +58,7 @@ export const SalesPage: React.FC = () => {
   const [units, setUnits] = useState<UnitRow[]>([]);
   const [conversions, setConversions] = useState<ConversionRow[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerRow[]>([]);
+  const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
@@ -70,7 +75,9 @@ export const SalesPage: React.FC = () => {
   const [txDate, setTxDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [txTime, setTxTime] = useState(() => new Date().toTimeString().slice(0, 5));
   const [advancePaid, setAdvancePaid] = useState('0');
+  const [physicalBillNo, setPhysicalBillNo] = useState('');
   const [notes, setNotes] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -89,7 +96,7 @@ export const SalesPage: React.FC = () => {
   const loadAll = async () => {
     if (!shop) return;
     setLoading(true);
-    const [salesRes, prodRes, partyRes, unitRes, convRes, ledgerRes] = await Promise.all([
+    const [salesRes, prodRes, partyRes, unitRes, convRes, ledgerRes, payRes] = await Promise.all([
       supabase
         .from('business_transactions')
         .select('*')
@@ -123,6 +130,12 @@ export const SalesPage: React.FC = () => {
         .from('party_ledger_entries')
         .select('*')
         .eq('shop_id', shop.id),
+      supabase
+        .from('payments')
+        .select('*')
+        .eq('shop_id', shop.id)
+        .eq('status', 'active')
+        .eq('payment_type', 'received'),
     ]);
 
     setSales(salesRes.data ?? []);
@@ -131,6 +144,7 @@ export const SalesPage: React.FC = () => {
     setUnits(unitRes.data ?? []);
     setConversions(convRes.data ?? []);
     setLedgerEntries(ledgerRes.data ?? []);
+    setPayments(payRes.data ?? []);
     setLoading(false);
   };
 
@@ -200,7 +214,9 @@ export const SalesPage: React.FC = () => {
     setTxDate(new Date().toISOString().slice(0, 10));
     setTxTime(new Date().toTimeString().slice(0, 5));
     setAdvancePaid('0');
+    setPhysicalBillNo('');
     setNotes('');
+    setPendingFiles([]);
     setLines([emptyLine()]);
     setQuickAddCust(false);
     setCustomerSearch('');
@@ -217,7 +233,16 @@ export const SalesPage: React.FC = () => {
     setTxDate(tx.transaction_date);
     setTxTime((tx.transaction_time || '12:00:00').slice(0, 5));
     setAdvancePaid(String(tx.paid_amount ?? 0));
-    setNotes(tx.notes ?? '');
+    const rawNotes = tx.notes ?? '';
+    const pbMatch = rawNotes.match(/^\[Physical Bill #:\s*([^\]]+)\]\s*(.*)$/s);
+    if (pbMatch) {
+      setPhysicalBillNo(pbMatch[1].trim());
+      setNotes(pbMatch[2].trim());
+    } else {
+      setPhysicalBillNo('');
+      setNotes(rawNotes);
+    }
+    setPendingFiles([]);
 
     const { data: itemsData } = await supabase
       .from('transaction_items')
@@ -372,6 +397,13 @@ export const SalesPage: React.FC = () => {
 
     let txId = editingTx?.id ?? '';
 
+    const combinedNotes = [
+      physicalBillNo.trim() ? `[Physical Bill #: ${physicalBillNo.trim()}]` : '',
+      notes.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ') || null;
+
     if (editingTx) {
       const { error } = await supabase
         .from('business_transactions')
@@ -386,7 +418,7 @@ export const SalesPage: React.FC = () => {
           tax: 0,
           total_amount: total,
           paid_amount: paid,
-          notes: notes.trim() || null,
+          notes: combinedNotes,
           status: 'posted',
         })
         .eq('id', editingTx.id);
@@ -415,7 +447,7 @@ export const SalesPage: React.FC = () => {
           tax: 0,
           total_amount: total,
           paid_amount: paid,
-          notes: notes.trim() || null,
+          notes: combinedNotes,
           status: 'posted',
         })
         .select()
@@ -508,12 +540,25 @@ export const SalesPage: React.FC = () => {
     });
 
     const { error: itemsErr } = await supabase.from('transaction_items').insert(itemRows);
-    setSaving(false);
-
     if (itemsErr) {
+      setSaving(false);
       setFeedback({ type: 'error', text: itemsErr.message });
       return;
     }
+
+    if (pendingFiles.length > 0) {
+      await uploadPendingAttachments({
+        shopId: shop.id,
+        userId: user?.id ?? null,
+        files: pendingFiles,
+        recordType: 'transaction',
+        recordId: txId,
+        attachmentType: 'sale_bill',
+        folder: 'sales',
+      });
+      setPendingFiles([]);
+    }
+    setSaving(false);
 
     setModalOpen(false);
     await loadAll();
@@ -554,16 +599,18 @@ export const SalesPage: React.FC = () => {
 
   const viewParty = viewTx?.party_id ? partyMap.get(viewTx.party_id) : undefined;
   const viewBreakdown = viewTx
-    ? getCustomerBillBalanceBreakdown(ledgerEntries, viewTx)
-    : { previousPending: 0, todayBill: 0, paidToday: 0, remainingToday: 0, totalOutstanding: 0 };
+    ? getCustomerBillBalanceBreakdown(ledgerEntries, viewTx, payments)
+    : { previousPending: 0, advanceCredit: 0, todayBill: 0, paidToday: 0, remainingToday: 0, totalOutstanding: 0 };
 
-  const draftPrevPending = useMemo(() => {
+  const draftRawPrevPending = useMemo(() => {
     if (billType !== 'credit' || !partyId) return 0;
     return getCustomerCurrentBalance(ledgerEntries, partyId, editingTx?.id);
   }, [billType, partyId, ledgerEntries, editingTx?.id]);
+  const draftPrevPending = Math.max(0, draftRawPrevPending);
+  const draftAdvanceCredit = draftRawPrevPending < 0 ? Math.abs(draftRawPrevPending) : 0;
   const draftPaidToday = billType === 'cash' ? computedTotal : Math.min(computedTotal, Math.max(0, Number(advancePaid || 0)));
   const draftRemainingToday = Math.max(0, computedTotal - draftPaidToday);
-  const draftTotalOutstanding = draftPrevPending + draftRemainingToday;
+  const draftTotalOutstanding = Math.max(0, draftRawPrevPending + draftRemainingToday);
 
   return (
     <div className="space-y-5">
@@ -982,6 +1029,11 @@ export const SalesPage: React.FC = () => {
                       <div>
                         <div className="text-slate-500">Previous Pending</div>
                         <div className="font-bold text-navy-900">{formatCurrency(draftPrevPending)}</div>
+                        {draftAdvanceCredit > 0 && (
+                          <div className="text-[10px] font-semibold text-emerald-700">
+                            Advance: {formatCurrency(draftAdvanceCredit)}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <div className="text-slate-500">Today&apos;s Bill</div>
@@ -1035,19 +1087,17 @@ export const SalesPage: React.FC = () => {
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                             Product
                           </label>
-                          <select
-                            value={line.product_id}
-                            onChange={(e) => handleProductChange(line.key, e.target.value)}
+                          <SearchableSelect
                             required
-                            className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                          >
-                            <option value="">-- Select Product --</option>
-                            {products.map((p) => (
-                              <option key={p.id} value={p.id ?? ''}>
-                                {p.name} ({formatNumber(p.current_stock)} {p.base_unit_short_name})
-                              </option>
-                            ))}
-                          </select>
+                            value={line.product_id}
+                            onChange={(val) => handleProductChange(line.key, val)}
+                            placeholder="Search product..."
+                            options={products.map((p) => ({
+                              value: p.id ?? '',
+                              label: p.name ?? '',
+                              subLabel: `${formatNumber(p.current_stock)} ${p.base_unit_short_name ?? ''}`,
+                            }))}
+                          />
                         </div>
 
                         <div className="sm:col-span-2">
@@ -1170,19 +1220,39 @@ export const SalesPage: React.FC = () => {
                 })}
               </div>
 
-              {/* Description (Optional) */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Description / Purpose (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="e.g., Oil supplied for generator, Workshop delivery, Special customer order..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
+              {/* Physical Bill # & Description (Optional) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Handwritten / Physical Bill # (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={physicalBillNo}
+                    onChange={(e) => setPhysicalBillNo(e.target.value)}
+                    placeholder="e.g., Book-104"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Description / Purpose (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g., Oil supplied for generator, Workshop delivery..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
               </div>
+
+              <PendingFilePicker
+                files={pendingFiles}
+                onChange={setPendingFiles}
+                label="Upload Handwritten Bill Picture or PDF (Optional)"
+              />
 
               {/* Total & Save */}
               <div className="border-t border-slate-200 pt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -1338,6 +1408,14 @@ export const SalesPage: React.FC = () => {
                       </span>
                     </div>
                   )}
+                  {viewTx.party_id && viewBreakdown.advanceCredit > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">Previous Advance Credit</span>
+                      <span className="font-bold text-emerald-700">
+                        {formatCurrency(viewBreakdown.advanceCredit)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="text-slate-600">Today&apos;s Bill Amount</span>
                     <span className="font-extrabold text-navy-900">
@@ -1364,6 +1442,13 @@ export const SalesPage: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <AttachmentManager
+                recordType="transaction"
+                recordId={viewTx.id}
+                attachmentType="sale_bill"
+                folder="sales"
+              />
             </div>
           </div>
         </div>

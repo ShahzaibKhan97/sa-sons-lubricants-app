@@ -1,5 +1,6 @@
 import type { Tables } from '../types/database';
 import type { FifoSaleItemCost } from './fifoUtils';
+import type { SalesReturnRecord } from './returnsUtils';
 
 type ProductStock = Tables<'v_product_stock'>;
 type UnitRow = Tables<'units'>;
@@ -75,12 +76,15 @@ export interface ProfitSummary {
   cashSales: number;
   creditSales: number;
   cogs: number;
+  salesReturnsRevenue: number;
+  salesReturnsCogs: number;
+  salesReturnsCashRefunds: number;
   realizedRevenue: number;
   realizedCogs: number;
   realizedGrossProfit: number;
   expenses: number;
   netProfit: number; // Cash-basis Net Profit = realizedGrossProfit - expenses
-  accrualNetProfit: number; // Full-bill Net Profit = totalSales - cogs - expenses
+  accrualNetProfit: number; // Full-bill Net Profit = (totalSales - salesReturnsRevenue) - (cogs - salesReturnsCogs) - expenses
   cashFromSales: number;
   cashFromCreditPayments: number;
   totalCashReceived: number;
@@ -90,7 +94,7 @@ export interface ProfitSummary {
  * Computes both full-bill (accrual) and cash-basis realized profit for a date range.
  * RULE 2: Unpaid credit sales are NOT counted in realized profit. When a partial or full
  * payment is received against a credit sale, revenue and its proportional FIFO COGS are
- * recognized only for the collected portion.
+ * recognized on the actual payment-received date, never double-counted with `paid_amount`.
  */
 export function computeProfitSummary(params: {
   sales: TxRow[]; // Sales in the selected period
@@ -103,6 +107,7 @@ export function computeProfitSummary(params: {
   fifoItemCosts?: Map<string, FifoSaleItemCost>;
   allSales?: TxRow[]; // Optional full history of posted sales for cross-date credit payment matching
   allCreditPayments?: PaymentRow[]; // Optional full history of customer payments
+  salesReturns?: SalesReturnRecord[]; // Optional sales returns in the selected period
 }): ProfitSummary {
   const {
     sales,
@@ -115,16 +120,30 @@ export function computeProfitSummary(params: {
     fifoItemCosts,
     allSales,
     allCreditPayments,
+    salesReturns = [],
   } = params;
 
   const postedSales = sales.filter((s) => s.transaction_type === 'sale' && s.status === 'posted');
-  const postedSaleIds = new Set(postedSales.map((s) => s.id));
 
   // Build COGS map per transaction
   const cogsByTx = new Map<string, number>();
   for (const item of saleItems) {
     const itemCost = getItemCostOfGoods(item, products, units, conversions, fifoItemCosts);
     cogsByTx.set(item.transaction_id, (cogsByTx.get(item.transaction_id) ?? 0) + itemCost);
+  }
+
+  // Sum linked payments per transaction so we never double-count s.paid_amount + payments rows
+  const allActivePayments = (allCreditPayments ?? creditPayments).filter(
+    (p) => p.status === 'active' && p.payment_type === 'received'
+  );
+  const linkedPaymentsByTx = new Map<string, number>();
+  for (const p of allActivePayments) {
+    if (p.transaction_id) {
+      linkedPaymentsByTx.set(
+        p.transaction_id,
+        (linkedPaymentsByTx.get(p.transaction_id) ?? 0) + Number(p.amount || 0)
+      );
+    }
   }
 
   let totalSales = 0;
@@ -150,8 +169,9 @@ export function computeProfitSummary(params: {
       realizedCogsFromSalesInPeriod += txCogs;
     } else {
       creditSales += amt;
-      // Only upfront advance paid on the bill itself is realized at sale time
-      const upfrontPaid = Math.min(amt, Math.max(0, paid));
+      // Exclude any payment already recorded in `payments` linked to `s.id` to avoid double-counting
+      const linkedSum = linkedPaymentsByTx.get(s.id) ?? 0;
+      const upfrontPaid = Math.min(amt, Math.max(0, paid - linkedSum));
       cashFromSales += upfrontPaid;
       if (upfrontPaid > 0 && amt > 0) {
         const ratio = upfrontPaid / amt;
@@ -162,7 +182,6 @@ export function computeProfitSummary(params: {
   }
 
   // Allocate customer credit payments received in this period to credit bills
-  // so partial/full collections recognize proportional FIFO COGS & profit.
   const activePeriodPayments = creditPayments.filter(
     (p) => p.status === 'active' && p.payment_type === 'received'
   );
@@ -171,12 +190,8 @@ export function computeProfitSummary(params: {
     0
   );
 
-  // Build chronological credit bills per customer for accurate cost-ratio allocation
   const universeSales = (allSales ?? postedSales).filter(
     (s) => s.transaction_type === 'sale' && s.status === 'posted' && s.bill_type !== 'cash'
-  );
-  const universePayments = (allCreditPayments ?? activePeriodPayments).filter(
-    (p) => p.status === 'active' && p.payment_type === 'received'
   );
 
   const billsByParty = new Map<
@@ -192,7 +207,8 @@ export function computeProfitSummary(params: {
   for (const b of sortedCreditBills) {
     if (!b.party_id) continue;
     const total = Number(b.total_amount || 0);
-    const upfront = Math.min(total, Math.max(0, Number(b.paid_amount || 0)));
+    const linkedSum = linkedPaymentsByTx.get(b.id) ?? 0;
+    const upfront = Math.min(total, Math.max(0, Number(b.paid_amount || 0) - linkedSum));
     const list = billsByParty.get(b.party_id) ?? [];
     list.push({
       id: b.id,
@@ -204,7 +220,7 @@ export function computeProfitSummary(params: {
   }
 
   const periodPaymentIds = new Set(activePeriodPayments.map((p) => p.id));
-  const sortedPayments = [...universePayments].sort((a, b) => {
+  const sortedPayments = [...allActivePayments].sort((a, b) => {
     const d = a.payment_date.localeCompare(b.payment_date);
     return d !== 0 ? d : a.created_at.localeCompare(b.created_at);
   });
@@ -219,7 +235,6 @@ export function computeProfitSummary(params: {
     const isInPeriod = periodPaymentIds.has(p.id);
     const partyBills = billsByParty.get(p.party_id) ?? [];
 
-    // First try linked bill if transaction_id is set
     if (p.transaction_id) {
       const target = partyBills.find((b) => b.id === p.transaction_id);
       if (target && target.remainingUnpaid > 0 && target.total > 0) {
@@ -233,7 +248,6 @@ export function computeProfitSummary(params: {
       }
     }
 
-    // Allocate any remaining payment amount oldest-first across unpaid bills
     for (const bill of partyBills) {
       if (amtLeft <= 1e-6) break;
       if (bill.remainingUnpaid <= 1e-6 || bill.total <= 0) continue;
@@ -246,28 +260,53 @@ export function computeProfitSummary(params: {
       }
     }
 
-    // If customer paid an advance beyond existing bills, recognize cash received with 0 COGS
     if (amtLeft > 1e-6 && isInPeriod) {
       realizedRevenueFromPayments += amtLeft;
     }
   }
 
-  // Avoid unused variable warning
-  void postedSaleIds;
+  // Sales Returns: reverse returned revenue and FIFO cost; deduct actual cash refunds
+  let salesReturnsRevenue = 0;
+  let salesReturnsCogs = 0;
+  let salesReturnsCashRefunds = 0;
+  let realizedReturnsRevenue = 0;
+  let realizedReturnsCogs = 0;
+
+  for (const sr of salesReturns) {
+    const rev = Number(sr.refundAmount || 0);
+    const cost = Number(sr.returnedQtyBase || 0) * Number(sr.originalPurchaseCost || 0);
+    salesReturnsRevenue += rev;
+    salesReturnsCogs += cost;
+    if (sr.refundMethod === 'cash' || sr.refundMethod === 'other') {
+      salesReturnsCashRefunds += rev;
+      realizedReturnsRevenue += rev;
+      realizedReturnsCogs += cost;
+    }
+  }
 
   const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const realizedRevenue = realizedRevenueFromSalesInPeriod + realizedRevenueFromPayments;
-  const realizedCogs = realizedCogsFromSalesInPeriod + realizedCogsFromPayments;
+  const realizedRevenue = Math.max(
+    0,
+    realizedRevenueFromSalesInPeriod + realizedRevenueFromPayments - realizedReturnsRevenue
+  );
+  const realizedCogs = Math.max(
+    0,
+    realizedCogsFromSalesInPeriod + realizedCogsFromPayments - realizedReturnsCogs
+  );
   const realizedGrossProfit = realizedRevenue - realizedCogs;
   const netProfit = realizedGrossProfit - totalExpenses;
-  const accrualNetProfit = totalSales - cogs - totalExpenses;
-  const totalCashReceived = cashFromSales + cashFromCreditPayments;
+  const accrualNetProfit =
+    (totalSales - salesReturnsRevenue) - (cogs - salesReturnsCogs) - totalExpenses;
+  const totalCashReceived = cashFromSales + cashFromCreditPayments - salesReturnsCashRefunds;
 
   return {
     totalSales,
     cashSales,
     creditSales,
     cogs,
+    salesReturnsRevenue,
+    salesReturnsCogs,
+    salesReturnsCashRefunds,
     realizedRevenue,
     realizedCogs,
     realizedGrossProfit,

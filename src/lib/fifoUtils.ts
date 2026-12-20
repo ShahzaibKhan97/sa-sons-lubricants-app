@@ -1,5 +1,9 @@
 import type { Tables } from '../types/database';
 import { getUnitConversionFactor } from './profitUtils';
+import {
+  parseSalesReturnFromMovement,
+  parseSupplierReturnFromMovement,
+} from './returnsUtils';
 
 type ProductStock = Tables<'v_product_stock'>;
 type UnitRow = Tables<'units'>;
@@ -10,6 +14,7 @@ type StockMovementRow = Tables<'stock_movements'>;
 
 export interface StockBatch {
   batchId: string;
+  batchNumber: string;
   productId: string;
   purchaseDate: string;
   createdAt: string;
@@ -21,6 +26,7 @@ export interface StockBatch {
 
 export interface FifoBatchConsumption {
   batchId: string;
+  batchNumber: string;
   purchaseDate: string;
   reference: string;
   qtyBase: number;
@@ -59,7 +65,8 @@ export function parseAdjustmentRate(notes: string | null | undefined, fallbackRa
 
 /**
  * Builds chronological FIFO stock batches per product and consumes them in oldest-first order
- * for all posted sales and manual stock removals.
+ * for all posted sales, manual adjustments, sales returns (restored to exact batch),
+ * and supplier returns (deducted from exact batch).
  */
 export function computeFifoLedger(params: {
   products: ProductStock[];
@@ -74,11 +81,6 @@ export function computeFifoLedger(params: {
   const productMap = new Map<string, ProductStock>();
   for (const p of products) {
     if (p.id) productMap.set(p.id, p);
-  }
-
-  const txMap = new Map<string, TxRow>();
-  for (const t of transactions) {
-    txMap.set(t.id, t);
   }
 
   // Group items by transaction
@@ -115,6 +117,23 @@ export function computeFifoLedger(params: {
         transactionId?: string;
         transactionItemId?: string;
         soldQty?: number;
+      }
+    | {
+        kind: 'sales_return';
+        productId: string;
+        date: string;
+        createdAt: string;
+        targetBatchId: string;
+        qtyBase: number;
+        ratePerBase: number;
+      }
+    | {
+        kind: 'supplier_return';
+        productId: string;
+        date: string;
+        createdAt: string;
+        targetBatchId: string;
+        qtyBase: number;
       };
 
   const events: TimelineEvent[] = [];
@@ -188,10 +207,38 @@ export function computeFifoLedger(params: {
     }
   }
 
-  // 3. Manual stock adjustments (not linked to a transaction)
+  // 3. Manual stock adjustments, Sales Returns, and Supplier Returns
   for (const m of stockMovements) {
     if (m.transaction_id) continue;
     if (m.reversal_of_id || reversedIds.has(m.id)) continue;
+
+    const sr = parseSalesReturnFromMovement(m);
+    if (sr) {
+      events.push({
+        kind: 'sales_return',
+        productId: m.product_id,
+        date: sr.returnDate || (m.movement_date || m.created_at || '').slice(0, 10),
+        createdAt: m.created_at || m.movement_date,
+        targetBatchId: sr.batchId,
+        qtyBase: Math.abs(Number(m.quantity_change || sr.returnedQtyBase || 0)),
+        ratePerBase: Number(sr.originalPurchaseCost || 0),
+      });
+      continue;
+    }
+
+    const supRet = parseSupplierReturnFromMovement(m);
+    if (supRet) {
+      events.push({
+        kind: 'supplier_return',
+        productId: m.product_id,
+        date: supRet.returnDate || (m.movement_date || m.created_at || '').slice(0, 10),
+        createdAt: m.created_at || m.movement_date,
+        targetBatchId: supRet.batchId,
+        qtyBase: Math.abs(Number(m.quantity_change || supRet.returnedQtyBase || 0)),
+      });
+      continue;
+    }
+
     const qty = Number(m.quantity_change || 0);
     if (qty === 0) continue;
 
@@ -225,7 +272,10 @@ export function computeFifoLedger(params: {
     if (cmpDate !== 0) return cmpDate;
     const cmpCreated = a.createdAt.localeCompare(b.createdAt);
     if (cmpCreated !== 0) return cmpCreated;
-    if (a.kind !== b.kind) return a.kind === 'in' ? -1 : 1;
+    if (a.kind !== b.kind) {
+      if (a.kind === 'in') return -1;
+      if (b.kind === 'in') return 1;
+    }
     return 0;
   });
 
@@ -236,8 +286,10 @@ export function computeFifoLedger(params: {
     const list = batchesByProduct.get(ev.productId) ?? [];
 
     if (ev.kind === 'in') {
+      const batchNumber = `B-${String(list.length + 1).padStart(3, '0')}`;
       list.push({
         batchId: ev.batchId,
+        batchNumber,
         productId: ev.productId,
         purchaseDate: ev.date,
         createdAt: ev.createdAt,
@@ -247,6 +299,36 @@ export function computeFifoLedger(params: {
         ratePerBase: ev.ratePerBase,
       });
       batchesByProduct.set(ev.productId, list);
+    } else if (ev.kind === 'sales_return') {
+      // Restore returned stock to the EXACT original batch (never to the latest batch)
+      const target = list.find(
+        (b) => b.batchId === ev.targetBatchId || b.batchNumber === ev.targetBatchId
+      );
+      if (target) {
+        target.remainingQtyBase += ev.qtyBase;
+      } else {
+        const batchNumber = `B-${String(list.length + 1).padStart(3, '0')}`;
+        list.push({
+          batchId: ev.targetBatchId || `ret-${ev.createdAt}`,
+          batchNumber,
+          productId: ev.productId,
+          purchaseDate: ev.date,
+          createdAt: ev.createdAt,
+          reference: 'Sales Return Batch',
+          purchasedQtyBase: ev.qtyBase,
+          remainingQtyBase: ev.qtyBase,
+          ratePerBase: ev.ratePerBase,
+        });
+        batchesByProduct.set(ev.productId, list);
+      }
+    } else if (ev.kind === 'supplier_return') {
+      // Deduct returned stock from the EXACT original batch
+      const target = list.find(
+        (b) => b.batchId === ev.targetBatchId || b.batchNumber === ev.targetBatchId
+      );
+      if (target) {
+        target.remainingQtyBase = Math.max(0, target.remainingQtyBase - ev.qtyBase);
+      }
     } else {
       let remainingToConsume = ev.qtyBase;
       let totalCost = 0;
@@ -264,6 +346,7 @@ export function computeFifoLedger(params: {
 
         batchesUsed.push({
           batchId: batch.batchId,
+          batchNumber: batch.batchNumber,
           purchaseDate: batch.purchaseDate,
           reference: batch.reference,
           qtyBase: take,
@@ -283,6 +366,7 @@ export function computeFifoLedger(params: {
         totalCost += fallbackCost;
         batchesUsed.push({
           batchId: 'fallback',
+          batchNumber: 'DEFAULT',
           purchaseDate: ev.date,
           reference: 'Default Cost',
           qtyBase: remainingToConsume,

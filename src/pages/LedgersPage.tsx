@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { BookOpen, Plus, Search, X } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -255,18 +256,18 @@ export const LedgersPage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <select
-            value={selectedPartyId}
-            onChange={(e) => setSelectedPartyId(e.target.value)}
-            className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium"
-          >
-            {modeParties.length === 0 && <option value="">No {ledgerMode}s found</option>}
-            {modeParties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} {p.phone ? `(${p.phone})` : ''}
-              </option>
-            ))}
-          </select>
+          <div className="sm:col-span-2">
+            <SearchableSelect
+              value={selectedPartyId}
+              onChange={(val) => setSelectedPartyId(val)}
+              placeholder={`Search ${ledgerMode}...`}
+              options={modeParties.map((p) => ({
+                value: p.id,
+                label: p.name,
+                subLabel: p.phone ?? undefined,
+              }))}
+            />
+          </div>
 
           <input
             type="date"

@@ -3,16 +3,21 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { OilDropLogo } from './components/OilDropLogo';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuditHistoryPage } from './pages/AuditHistoryPage';
+import { BackupPage } from './pages/BackupPage';
 import { BusinessSettingsPage } from './pages/BusinessSettingsPage';
 import { CashCreditPage } from './pages/CashCreditPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DemandPage } from './pages/DemandPage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { InventoryPage } from './pages/InventoryPage';
+import { LedgersPage } from './pages/LedgersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PurchasesPage } from './pages/PurchasesPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SalesPage } from './pages/SalesPage';
+import { SalesReturnPage } from './pages/SalesReturnPage';
+import { SupplierReturnPage } from './pages/SupplierReturnPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 
 const OwnerRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -68,11 +73,20 @@ const AppRoutes: React.FC = () => {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/sales" element={<SalesPage />} />
+        <Route path="/sales-return" element={<SalesReturnPage />} />
         <Route
           path="/purchases"
           element={
             <OwnerRoute>
               <PurchasesPage />
+            </OwnerRoute>
+          }
+        />
+        <Route
+          path="/supplier-return"
+          element={
+            <OwnerRoute>
+              <SupplierReturnPage />
             </OwnerRoute>
           }
         />
@@ -85,6 +99,14 @@ const AppRoutes: React.FC = () => {
           }
         />
         <Route path="/cash-credit" element={<CashCreditPage />} />
+        <Route
+          path="/ledgers"
+          element={
+            <OwnerRoute>
+              <LedgersPage />
+            </OwnerRoute>
+          }
+        />
         <Route path="/expenses" element={<ExpensesPage />} />
         <Route path="/demand" element={<DemandPage />} />
         <Route
@@ -92,6 +114,22 @@ const AppRoutes: React.FC = () => {
           element={
             <OwnerRoute>
               <ReportsPage />
+            </OwnerRoute>
+          }
+        />
+        <Route
+          path="/backups"
+          element={
+            <OwnerRoute>
+              <BackupPage />
+            </OwnerRoute>
+          }
+        />
+        <Route
+          path="/audit-history"
+          element={
+            <OwnerRoute>
+              <AuditHistoryPage />
             </OwnerRoute>
           }
         />

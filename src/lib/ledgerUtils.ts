@@ -2,9 +2,23 @@ import type { Tables } from '../types/database';
 
 type LedgerRow = Tables<'party_ledger_entries'>;
 type TxRow = Tables<'business_transactions'>;
+type PaymentRow = Tables<'payments'>;
+
+function isEntryBeforeOrAtTx(entry: LedgerRow, tx: TxRow): boolean {
+  if (entry.entry_type === 'opening_balance') return true;
+  if (entry.entry_date < tx.transaction_date) return true;
+  if (entry.entry_date > tx.transaction_date) return false;
+  const eTime = Date.parse(entry.created_at);
+  const tTime = Date.parse(tx.created_at);
+  if (!Number.isNaN(eTime) && !Number.isNaN(tTime)) {
+    return eTime <= tTime;
+  }
+  return entry.created_at <= tx.created_at;
+}
 
 /**
  * Computes a customer's current outstanding balance from party_ledger_entries (debit - credit).
+ * Positive = customer owes shop. Negative = customer has advance credit.
  */
 export function getCustomerCurrentBalance(
   ledgerEntries: LedgerRow[],
@@ -23,13 +37,16 @@ export function getCustomerCurrentBalance(
 
 /**
  * Computes a customer's Previous Pending Balance before a specific bill `tx`,
- * plus Today's Bill, Paid Today, Remaining from Today's Bill, and Total Outstanding Balance.
+ * plus Today's Bill, Paid Today, Remaining from Today's Bill, Advance Credit (if overpaid),
+ * and Total Outstanding Balance.
  */
 export function getCustomerBillBalanceBreakdown(
   ledgerEntries: LedgerRow[],
-  tx: TxRow
+  tx: TxRow,
+  payments?: PaymentRow[]
 ): {
   previousPending: number;
+  advanceCredit: number;
   todayBill: number;
   paidToday: number;
   remainingToday: number;
@@ -45,6 +62,7 @@ export function getCustomerBillBalanceBreakdown(
   if (!tx.party_id) {
     return {
       previousPending: 0,
+      advanceCredit: 0,
       todayBill,
       paidToday,
       remainingToday,
@@ -52,21 +70,33 @@ export function getCustomerBillBalanceBreakdown(
     };
   }
 
-  const previousPending = ledgerEntries
+  const linkedPaymentIds = new Set(
+    (payments ?? [])
+      .filter((p) => p.transaction_id === tx.id)
+      .map((p) => p.id)
+  );
+
+  const rawPrevious = ledgerEntries
     .filter(
       (e) =>
         e.party_id === tx.party_id &&
         e.transaction_id !== tx.id &&
-        (e.entry_type === 'opening_balance' || e.created_at <= tx.created_at)
+        (!e.payment_id || !linkedPaymentIds.has(e.payment_id)) &&
+        isEntryBeforeOrAtTx(e, tx)
     )
     .reduce((sum, e) => sum + Number(e.debit || 0) - Number(e.credit || 0), 0);
 
+  const previousPending = Math.max(0, rawPrevious);
+  const advanceCredit = rawPrevious < 0 ? Math.abs(rawPrevious) : 0;
+  const totalOutstanding = Math.max(0, rawPrevious + remainingToday);
+
   return {
     previousPending,
+    advanceCredit,
     todayBill,
     paidToday,
     remainingToday,
-    totalOutstanding: previousPending + remainingToday,
+    totalOutstanding,
   };
 }
 
@@ -94,9 +124,11 @@ export function getSupplierCurrentPayable(
  */
 export function getSupplierBillBalanceBreakdown(
   ledgerEntries: LedgerRow[],
-  tx: TxRow
+  tx: TxRow,
+  payments?: PaymentRow[]
 ): {
   previousPending: number;
+  advanceCredit: number;
   todayBill: number;
   paidToday: number;
   remainingToday: number;
@@ -109,6 +141,7 @@ export function getSupplierBillBalanceBreakdown(
   if (!tx.party_id) {
     return {
       previousPending: 0,
+      advanceCredit: 0,
       todayBill,
       paidToday,
       remainingToday,
@@ -116,20 +149,32 @@ export function getSupplierBillBalanceBreakdown(
     };
   }
 
-  const previousPending = ledgerEntries
+  const linkedPaymentIds = new Set(
+    (payments ?? [])
+      .filter((p) => p.transaction_id === tx.id)
+      .map((p) => p.id)
+  );
+
+  const rawPrevious = ledgerEntries
     .filter(
       (e) =>
         e.party_id === tx.party_id &&
         e.transaction_id !== tx.id &&
-        (e.entry_type === 'opening_balance' || e.created_at <= tx.created_at)
+        (!e.payment_id || !linkedPaymentIds.has(e.payment_id)) &&
+        isEntryBeforeOrAtTx(e, tx)
     )
     .reduce((sum, e) => sum + Number(e.credit || 0) - Number(e.debit || 0), 0);
 
+  const previousPending = Math.max(0, rawPrevious);
+  const advanceCredit = rawPrevious < 0 ? Math.abs(rawPrevious) : 0;
+  const totalOutstanding = Math.max(0, rawPrevious + remainingToday);
+
   return {
     previousPending,
+    advanceCredit,
     todayBill,
     paidToday,
     remainingToday,
-    totalOutstanding: previousPending + remainingToday,
+    totalOutstanding,
   };
 }

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, PackagePlus, Save } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, PackagePlus, Save, Search } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
 import { useAuth } from '../context/AuthContext';
@@ -18,6 +18,7 @@ export const DemandPage: React.FC = () => {
   const { shop, logoUrl, isOwner } = useAuth();
   const printRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<DemandItem[]>([]);
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -102,7 +103,13 @@ export const DemandPage: React.FC = () => {
     await loadDemand();
   };
 
-  const whatsAppSummary = items
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => (it.stock.name ?? '').toLowerCase().includes(q));
+  }, [items, search]);
+
+  const whatsAppSummary = filteredItems
     .map(
       (it) =>
         `• ${it.stock.name}: Need ${it.demandQty || '0'} ${it.stock.base_unit_short_name} (Left: ${formatNumber(it.stock.current_stock)})`
@@ -140,8 +147,21 @@ export const DemandPage: React.FC = () => {
         </div>
       )}
 
+      <div className="bg-white rounded-xl border border-slate-200 p-3">
+        <div className="relative max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search demand products..."
+            className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm"
+          />
+        </div>
+      </div>
+
       <div ref={printRef} className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="hidden print:block p-5 border-b border-slate-200">
+        <div className="print-only p-5 border-b border-slate-200">
           <BusinessHeader
             shop={shop}
             logoUrl={logoUrl}
@@ -170,7 +190,7 @@ export const DemandPage: React.FC = () => {
                     Checking stock levels...
                   </td>
                 </tr>
-              ) : items.length === 0 ? (
+              ) : filteredItems.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center">
                     <div className="flex flex-col items-center gap-2 text-emerald-700">
@@ -183,7 +203,7 @@ export const DemandPage: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                items.map((item) => {
+                filteredItems.map((item) => {
                   const pid = item.stock.id ?? '';
                   return (
                     <tr key={pid} className="hover:bg-slate-50/70">

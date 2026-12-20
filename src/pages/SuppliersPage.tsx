@@ -22,6 +22,8 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { getSupplierBillBalanceBreakdown } from '../lib/ledgerUtils';
@@ -84,8 +86,9 @@ export function getBillPaymentStatus(
 }
 
 export const SuppliersPage: React.FC = () => {
-  const { shop, logoUrl } = useAuth();
+  const { shop, logoUrl, user } = useAuth();
   const statementRef = useRef<HTMLDivElement>(null);
+  const payReceiptRef = useRef<HTMLDivElement>(null);
 
   const today = new Date().toISOString().slice(0, 10);
   const weekAhead = (() => {
@@ -136,10 +139,13 @@ export const SuppliersPage: React.FC = () => {
   >('cash');
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
+  const [payFiles, setPayFiles] = useState<File[]>([]);
   const [savingPayment, setSavingPayment] = useState(false);
 
   // View Bill & Attachments Modal
   const [viewBill, setViewBill] = useState<TxRow | null>(null);
+  // View Supplier Payment Receipt Modal
+  const [viewSupPayment, setViewSupPayment] = useState<PaymentRow | null>(null);
   // Supplier Profile Modal
   const [profileSupplier, setProfileSupplier] = useState<PartyRow | null>(null);
 
@@ -407,24 +413,42 @@ export const SuppliersPage: React.FC = () => {
     }
 
     setSavingPayment(true);
-    const { error } = await supabase.from('payments').insert({
-      shop_id: shop.id,
-      party_id: paySupplierId,
-      transaction_id: payBillId || null,
-      payment_type: 'paid',
-      payment_method: payMethod,
-      amount: amt,
-      payment_date: payDate,
-      reference_number: payRef.trim() || null,
-      notes: payNotes.trim() || null,
-      status: 'active',
-    });
-    setSavingPayment(false);
+    const { data: insertedPay, error } = await supabase
+      .from('payments')
+      .insert({
+        shop_id: shop.id,
+        party_id: paySupplierId,
+        transaction_id: payBillId || null,
+        payment_type: 'paid',
+        payment_method: payMethod,
+        amount: amt,
+        payment_date: payDate,
+        reference_number: payRef.trim() || null,
+        notes: payNotes.trim() || null,
+        status: 'active',
+      })
+      .select()
+      .single();
 
     if (error) {
+      setSavingPayment(false);
       setFeedback({ type: 'error', text: error.message });
       return;
     }
+
+    if (insertedPay && payFiles.length > 0) {
+      await uploadPendingAttachments({
+        shopId: shop.id,
+        userId: user?.id ?? null,
+        files: payFiles,
+        recordType: 'payment',
+        recordId: insertedPay.id,
+        attachmentType: 'payment_screenshot',
+        folder: 'payments',
+      });
+      setPayFiles([]);
+    }
+    setSavingPayment(false);
 
     setPayAmount('');
     setPayBillId('');
@@ -435,6 +459,9 @@ export const SuppliersPage: React.FC = () => {
       text: `Supplier payment of ${formatCurrency(amt)} recorded. Payable balance updated.`,
     });
     await loadAll();
+    if (insertedPay) {
+      setViewSupPayment(insertedPay);
+    }
   };
 
   // Selected Supplier Ledger & Statement Data
@@ -978,17 +1005,16 @@ export const SuppliersPage: React.FC = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Select Supplier
               </label>
-              <select
+              <SearchableSelect
                 value={activeSupplier?.id ?? ''}
-                onChange={(e) => setSelectedSupplierId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setSelectedSupplierId(val)}
+                placeholder="Search supplier..."
+                options={suppliers.map((s) => ({
+                  value: s.id,
+                  label: s.name,
+                  subLabel: s.phone ?? undefined,
+                }))}
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">From</label>
@@ -1110,22 +1136,20 @@ export const SuppliersPage: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Supplier *
                 </label>
-                <select
+                <SearchableSelect
+                  required
                   value={paySupplierId}
-                  onChange={(e) => {
-                    setPaySupplierId(e.target.value);
+                  onChange={(val) => {
+                    setPaySupplierId(val);
                     setPayBillId('');
                   }}
-                  required
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                >
-                  <option value="">-- Select Supplier --</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Search supplier..."
+                  options={suppliers.map((s) => ({
+                    value: s.id,
+                    label: s.name,
+                    subLabel: s.phone ?? undefined,
+                  }))}
+                />
               </div>
 
               <div>
@@ -1228,6 +1252,12 @@ export const SuppliersPage: React.FC = () => {
                 />
               </div>
 
+              <PendingFilePicker
+                files={payFiles}
+                onChange={setPayFiles}
+                label="Upload Cheque / Bank Screenshot / Proof (Optional)"
+              />
+
               <button
                 type="submit"
                 disabled={savingPayment}
@@ -1251,12 +1281,13 @@ export const SuppliersPage: React.FC = () => {
                     <th className="px-4 py-3">Method</th>
                     <th className="px-4 py-3">Description</th>
                     <th className="px-4 py-3 text-right">Amount Paid</th>
+                    <th className="px-4 py-3 text-right">Receipt / Proof</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {payments.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                         No supplier payments recorded yet.
                       </td>
                     </tr>
@@ -1277,6 +1308,16 @@ export const SuppliersPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right font-bold text-emerald-700">
                           {formatCurrency(p.amount)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setViewSupPayment(p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Receipt className="w-3.5 h-3.5 text-gold-400" />
+                            Receipt
+                          </button>
                         </td>
                       </tr>
                     ))
@@ -1455,17 +1496,16 @@ export const SuppliersPage: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Supplier
                 </label>
-                <select
+                <SearchableSelect
                   value={activeSupplier?.id ?? ''}
-                  onChange={(e) => setSelectedSupplierId(e.target.value)}
-                  className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                >
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setSelectedSupplierId(val)}
+                  placeholder="Search supplier..."
+                  options={suppliers.map((s) => ({
+                    value: s.id,
+                    label: s.name,
+                    subLabel: s.phone ?? undefined,
+                  }))}
+                />
               </div>
               <div className="flex gap-1.5">
                 {(['daily', 'monthly', 'custom'] as const).map((p) => (
@@ -1720,6 +1760,94 @@ export const SuppliersPage: React.FC = () => {
                 folder="purchases"
                 onChanged={() => void loadAll()}
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUPPLIER PAYMENT RECEIPT & PROOF MODAL */}
+      {viewSupPayment && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden my-auto">
+            <div className="no-print bg-navy-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm">Supplier Payment Voucher</div>
+              <button
+                type="button"
+                onClick={() => setViewSupPayment(null)}
+                className="p-1 rounded hover:bg-navy-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+              {(() => {
+                const sup = supplierMap.get(viewSupPayment.party_id);
+                const remPay = Math.max(
+                  0,
+                  ledgerEntries
+                    .filter((l) => l.party_id === viewSupPayment.party_id)
+                    .reduce((s, l) => s + Number(l.credit || 0) - Number(l.debit || 0), 0)
+                );
+                return (
+                  <>
+                    <DocumentActionsBar
+                      targetRef={payReceiptRef}
+                      fileName={`Supplier-Payment-${sup?.name || 'Supplier'}-${viewSupPayment.payment_date}`}
+                      recipientName={sup?.name || 'Supplier'}
+                      recipientPhone={sup?.whatsapp_number || sup?.phone}
+                      whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'} — Supplier Payment Voucher*\nSupplier: ${sup?.name || 'Supplier'}\nDate: ${formatDateDisplay(viewSupPayment.payment_date)}\nAmount Paid: ${formatCurrency(viewSupPayment.amount)}\nMethod: ${viewSupPayment.payment_method.replace('_', ' ')}\n${viewSupPayment.reference_number ? `Ref #: ${viewSupPayment.reference_number}\n` : ''}Remaining Payable: ${formatCurrency(remPay)}`}
+                    />
+                    <div ref={payReceiptRef} className="border border-slate-200 rounded-xl p-5 space-y-3 bg-white">
+                      <BusinessHeader
+                        shop={shop}
+                        logoUrl={logoUrl}
+                        documentTitle="SUPPLIER PAYMENT VOUCHER"
+                        documentMeta={`Date: ${formatDateDisplay(viewSupPayment.payment_date)}`}
+                      />
+                      <div className="grid grid-cols-2 gap-3 text-xs border-y border-slate-200 py-3">
+                        <div>
+                          <div className="text-slate-500">Supplier</div>
+                          <div className="font-bold text-navy-900 text-sm">{sup?.name || 'Supplier'}</div>
+                          {sup?.phone && <div>{sup.phone}</div>}
+                        </div>
+                        <div className="text-right">
+                          <div className="text-slate-500">Method &amp; Ref</div>
+                          <div className="font-semibold uppercase">
+                            {viewSupPayment.payment_method.replace('_', ' ')}
+                          </div>
+                          {viewSupPayment.reference_number && (
+                            <div>Ref: {viewSupPayment.reference_number}</div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-slate-600">Amount Paid</span>
+                          <span className="font-extrabold text-emerald-700 text-base">
+                            {formatCurrency(viewSupPayment.amount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-slate-200 pt-1.5">
+                          <span className="font-semibold text-slate-700">Remaining Payable Balance</span>
+                          <span className="font-extrabold text-red-700">{formatCurrency(remPay)}</span>
+                        </div>
+                        {viewSupPayment.notes && (
+                          <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-2 mt-2">
+                            <strong>Description:</strong> {viewSupPayment.notes}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <AttachmentManager
+                      recordType="payment"
+                      recordId={viewSupPayment.id}
+                      attachmentType="payment_screenshot"
+                      folder="payments"
+                    />
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

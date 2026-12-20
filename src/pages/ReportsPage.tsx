@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { computeFifoLedger, type FifoSaleItemCost } from '../lib/fifoUtils';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { computeProfitSummary, getItemCostOfGoods, getUnitConversionFactor } from '../lib/profitUtils';
+import { parseSalesReturnFromMovement, type SalesReturnRecord } from '../lib/returnsUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
 
@@ -57,6 +58,7 @@ export const ReportsPage: React.FC = () => {
   const [allPostedSales, setAllPostedSales] = useState<TxRow[]>([]);
   const [allPostedSaleItems, setAllPostedSaleItems] = useState<TxItemRow[]>([]);
   const [allCustomerPayments, setAllCustomerPayments] = useState<PaymentRow[]>([]);
+  const [allSalesReturns, setAllSalesReturns] = useState<SalesReturnRecord[]>([]);
 
   const applyPreset = (p: DatePreset) => {
     setPreset(p);
@@ -169,6 +171,12 @@ export const ReportsPage: React.FC = () => {
     setAllPostedSales(allPostedTx.filter((t) => t.transaction_type === 'sale'));
     setAllPostedSaleItems(allPostedItems);
     setAllCustomerPayments(allCustPayRes.data ?? []);
+    const parsedRets: SalesReturnRecord[] = [];
+    for (const m of allMovRes.data ?? []) {
+      const sr = parseSalesReturnFromMovement(m);
+      if (sr) parsedRets.push(sr);
+    }
+    setAllSalesReturns(parsedRets);
 
     const sRows = salesRes.data ?? [];
     let items: TxItemRow[] = [];
@@ -244,6 +252,11 @@ export const ReportsPage: React.FC = () => {
     return m;
   }, [saleItems]);
 
+  const rangeSalesReturns = useMemo(
+    () => allSalesReturns.filter((r) => r.returnDate >= fromDate && r.returnDate <= toDate),
+    [allSalesReturns, fromDate, toDate]
+  );
+
   const summary = useMemo(
     () =>
       computeProfitSummary({
@@ -257,8 +270,9 @@ export const ReportsPage: React.FC = () => {
         fifoItemCosts,
         allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
         allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
+        salesReturns: rangeSalesReturns,
       }),
-    [sales, saleItems, expenses, payments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]
+    [sales, saleItems, expenses, payments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments, rangeSalesReturns]
   );
 
   const productProfitRows = useMemo(() => {

@@ -4,6 +4,8 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import {
@@ -31,7 +33,7 @@ interface DraftLine {
 }
 
 export const PurchasesPage: React.FC = () => {
-  const { shop, logoUrl, isOwner } = useAuth();
+  const { shop, logoUrl, isOwner, user } = useAuth();
   const printRef = useRef<HTMLDivElement>(null);
 
   const [purchases, setPurchases] = useState<TxRow[]>([]);
@@ -58,6 +60,8 @@ export const PurchasesPage: React.FC = () => {
   const [paidInput, setPaidInput] = useState('0');
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank_transfer' | 'jazzcash' | 'easypaisa' | 'other'>('cash');
   const [notes, setNotes] = useState('');
+  const [supplierBillNo, setSupplierBillNo] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
 
@@ -200,6 +204,8 @@ export const PurchasesPage: React.FC = () => {
     setPaidInput('0');
     setPaymentMethod('cash');
     setNotes('');
+    setSupplierBillNo('');
+    setPendingFiles([]);
     setLines([emptyLine()]);
     setFeedback(null);
     setModalOpen(true);
@@ -215,7 +221,16 @@ export const PurchasesPage: React.FC = () => {
     setDiscount(String(tx.discount ?? 0));
     setTax(String(tx.tax ?? 0));
     setPaidInput(String(tx.paid_amount ?? 0));
-    setNotes(tx.notes ?? '');
+    const rawNotes = tx.notes ?? '';
+    const sbMatch = rawNotes.match(/^\[Supplier Bill #:\s*([^\]]+)\]\s*(.*)$/s);
+    if (sbMatch) {
+      setSupplierBillNo(sbMatch[1].trim());
+      setNotes(sbMatch[2].trim());
+    } else {
+      setSupplierBillNo('');
+      setNotes(rawNotes);
+    }
+    setPendingFiles([]);
 
     const { data: itemsData } = await supabase
       .from('transaction_items')
@@ -334,6 +349,13 @@ export const PurchasesPage: React.FC = () => {
       return;
     }
 
+    const combinedNotes = [
+      supplierBillNo.trim() ? `[Supplier Bill #: ${supplierBillNo.trim()}]` : '',
+      notes.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ') || null;
+
     const { data: updatedTx, error: postErr } = await supabase
       .from('business_transactions')
       .update({
@@ -346,7 +368,7 @@ export const PurchasesPage: React.FC = () => {
         discount: Number(discount || 0),
         tax: Number(tax || 0),
         total_amount: computedTotal,
-        notes: notes.trim() || null,
+        notes: combinedNotes,
         status: targetStatus,
       })
       .eq('id', txId!)
@@ -390,6 +412,19 @@ export const PurchasesPage: React.FC = () => {
       if (payErr) {
         setFeedback({ type: 'error', text: `Purchase posted, but payment failed: ${payErr.message}` });
       }
+    }
+
+    if (pendingFiles.length > 0) {
+      await uploadPendingAttachments({
+        shopId: shop.id,
+        userId: user?.id ?? null,
+        files: pendingFiles,
+        recordType: 'transaction',
+        recordId: updatedTx.id,
+        attachmentType: 'purchase_bill',
+        folder: 'purchases',
+      });
+      setPendingFiles([]);
     }
 
     setModalOpen(false);
@@ -604,18 +639,17 @@ export const PurchasesPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier *</label>
-                  <select
+                  <SearchableSelect
+                    required
                     value={partyId}
-                    onChange={(e) => setPartyId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="">Select Supplier...</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setPartyId(val)}
+                    placeholder="Search supplier..."
+                    options={suppliers.map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                      subLabel: s.phone ?? undefined,
+                    }))}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Purchase Date</label>
@@ -644,17 +678,35 @@ export const PurchasesPage: React.FC = () => {
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
-                <div className="sm:col-span-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Supplier Bill # (Handwritten / Original)
+                  </label>
+                  <input
+                    type="text"
+                    value={supplierBillNo}
+                    onChange={(e) => setSupplierBillNo(e.target.value)}
+                    placeholder="e.g., SUP-452"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Description / Notes (Optional)</label>
                   <input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Supplier bill reference, transportation charges, or notes"
+                    placeholder="Transportation charges, or notes"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
               </div>
+
+              <PendingFilePicker
+                files={pendingFiles}
+                onChange={setPendingFiles}
+                label="Upload Supplier Bill Picture / PDF or Take Photo (Optional)"
+              />
 
               {/* Line Items */}
               <div className="space-y-2">
@@ -684,10 +736,10 @@ export const PurchasesPage: React.FC = () => {
                     >
                       <div className="sm:col-span-4">
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">Product</label>
-                        <select
+                        <SearchableSelect
+                          required
                           value={line.product_id}
-                          onChange={(e) => {
-                            const pid = e.target.value;
+                          onChange={(pid) => {
                             const p = productMap.get(pid);
                             setLines((prev) =>
                               prev.map((l) =>
@@ -702,15 +754,13 @@ export const PurchasesPage: React.FC = () => {
                               )
                             );
                           }}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-                        >
-                          <option value="">Select Product...</option>
-                          {products.map((p) => (
-                            <option key={p.id} value={p.id ?? ''}>
-                              {p.name} ({formatNumber(p.current_stock)} {p.base_unit_short_name || ''})
-                            </option>
-                          ))}
-                        </select>
+                          placeholder="Search product..."
+                          options={products.map((p) => ({
+                            value: p.id ?? '',
+                            label: p.name ?? '',
+                            subLabel: `${formatNumber(p.current_stock)} ${p.base_unit_short_name || ''}`,
+                          }))}
+                        />
                       </div>
 
                       <div className="sm:col-span-2">

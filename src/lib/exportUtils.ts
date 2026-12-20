@@ -121,100 +121,165 @@ function sanitizeCssColors(cssText: string): string {
 }
 
 async function captureElementCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
-  return html2canvas(element, {
-    scale: 2,
-    useCORS: true,
-    backgroundColor: '#ffffff',
-    logging: false,
-    onclone: (clonedDoc) => {
-      // 1. Extract and sanitize ALL stylesheets (both <link rel="stylesheet"> and <style>)
-      const sanitizedRules: string[] = [];
-      const sheets = Array.from(clonedDoc.styleSheets);
-      for (const sheet of sheets) {
-        try {
-          const rules = Array.from(sheet.cssRules || []);
-          const rawCss = rules.map((r) => r.cssText).join('\n');
-          if (rawCss) {
-            sanitizedRules.push(sanitizeCssColors(rawCss));
-          }
-          sheet.disabled = true;
-        } catch {
-          // Cross-origin stylesheet cannot be read via cssRules; skip safely
-        }
-      }
+  // Assign temporary marker so onclone can expand scroll/overflow containers inside the target only
+  const markerAttr = 'data-pdf-export-root';
+  element.setAttribute(markerAttr, 'true');
 
-      // Remove original <style> and <link rel="stylesheet"> so html2canvas never parses raw oklch
-      clonedDoc
-        .querySelectorAll('style, link[rel="stylesheet"]')
-        .forEach((node) => node.remove());
-
-      if (sanitizedRules.length > 0) {
-        const cleanStyle = clonedDoc.createElement('style');
-        cleanStyle.textContent = sanitizedRules.join('\n');
-        clonedDoc.head.appendChild(cleanStyle);
-      }
-
-      // 2. Also sanitize computed inline styles on every element in the cloned document
-      const colorProps = [
-        'color',
-        'backgroundColor',
-        'borderTopColor',
-        'borderRightColor',
-        'borderBottomColor',
-        'borderLeftColor',
-        'outlineColor',
-        'textDecorationColor',
-        'fill',
-        'stroke',
-      ] as const;
-
-      const allEls = clonedDoc.querySelectorAll<HTMLElement>('*');
-      allEls.forEach((node) => {
-        const cs = clonedDoc.defaultView?.getComputedStyle(node);
-        if (!cs) return;
-        for (const prop of colorProps) {
-          const val = cs[prop];
-          if (
-            val &&
-            (val.includes('oklch') ||
-              val.includes('oklab') ||
-              val.includes('color(') ||
-              val.includes('color-mix('))
-          ) {
-            const fallback = prop === 'backgroundColor' ? 'transparent' : '#0f172a';
-            node.style[prop] = resolveColorToHexOrRgb(val, fallback);
+  try {
+    return await html2canvas(element, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: '#ffffff',
+      logging: false,
+      windowWidth: Math.max(element.scrollWidth, 960),
+      onclone: (clonedDoc) => {
+        // 1. Extract and sanitize ALL stylesheets (both <link rel="stylesheet"> and <style>)
+        const sanitizedRules: string[] = [];
+        const sheets = Array.from(clonedDoc.styleSheets);
+        for (const sheet of sheets) {
+          try {
+            const rules = Array.from(sheet.cssRules || []);
+            const rawCss = rules.map((r) => r.cssText).join('\n');
+            if (rawCss) {
+              sanitizedRules.push(sanitizeCssColors(rawCss));
+            }
+            sheet.disabled = true;
+          } catch {
+            // Cross-origin stylesheet cannot be read via cssRules; skip safely
           }
         }
-      });
-    },
-  });
+
+        clonedDoc
+          .querySelectorAll('style, link[rel="stylesheet"]')
+          .forEach((node) => node.remove());
+
+        if (sanitizedRules.length > 0) {
+          const cleanStyle = clonedDoc.createElement('style');
+          cleanStyle.textContent = sanitizedRules.join('\n');
+          clonedDoc.head.appendChild(cleanStyle);
+        }
+
+        // 2. Expand overflow/max-height inside the exported root so nothing is ever cropped
+        const exportRoot = clonedDoc.querySelector<HTMLElement>(`[${markerAttr}="true"]`);
+        if (exportRoot) {
+          exportRoot.style.width = `${Math.max(element.scrollWidth, 860)}px`;
+          exportRoot.style.maxWidth = 'none';
+          exportRoot.style.overflow = 'visible';
+          exportRoot.querySelectorAll<HTMLElement>('*').forEach((child) => {
+            if (child.classList.contains('no-print')) {
+              child.style.display = 'none';
+              return;
+            }
+            if (child.classList.contains('print-only')) {
+              child.style.display = 'block';
+            }
+            const cs = clonedDoc.defaultView?.getComputedStyle(child);
+            if (cs && (cs.overflow === 'hidden' || cs.overflowX === 'auto' || cs.overflowY === 'auto')) {
+              child.style.overflow = 'visible';
+              child.style.maxHeight = 'none';
+            }
+          });
+        }
+
+        // 3. Sanitize computed inline styles on every element in the cloned document
+        const colorProps = [
+          'color',
+          'backgroundColor',
+          'borderTopColor',
+          'borderRightColor',
+          'borderBottomColor',
+          'borderLeftColor',
+          'outlineColor',
+          'textDecorationColor',
+          'fill',
+          'stroke',
+        ] as const;
+
+        clonedDoc.querySelectorAll<HTMLElement>('*').forEach((node) => {
+          const cs = clonedDoc.defaultView?.getComputedStyle(node);
+          if (!cs) return;
+          for (const prop of colorProps) {
+            const val = cs[prop];
+            if (
+              val &&
+              (val.includes('oklch') ||
+                val.includes('oklab') ||
+                val.includes('color(') ||
+                val.includes('color-mix('))
+            ) {
+              const fallback = prop === 'backgroundColor' ? 'transparent' : '#0f172a';
+              node.style[prop] = resolveColorToHexOrRgb(val, fallback);
+            }
+          }
+        });
+      },
+    });
+  } finally {
+    element.removeAttribute(markerAttr);
+  }
 }
 
+/**
+ * Exports an HTML element to a clean multi-page A4 PDF with proper margins and page numbers,
+ * slicing page-by-page without overlapping or clipping content.
+ */
 export async function exportElementToPdf(element: HTMLElement, fileName: string): Promise<void> {
   const canvas = await captureElementCanvas(element);
-  const imgData = canvas.toDataURL('image/png');
   const pdf = new jsPDF('p', 'mm', 'a4');
 
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-  const margin = 10;
-  const usableWidth = pageWidth - margin * 2;
-  const usableHeight = pageHeight - margin * 2;
+  const marginX = 10;
+  const marginTop = 10;
+  const marginBottom = 14; // Reserve space for page number footer
+  const usableWidth = pageWidth - marginX * 2;
+  const usableHeightMm = pageHeight - marginTop - marginBottom;
 
-  const imgWidth = usableWidth;
-  const imgHeight = (canvas.height * imgWidth) / canvas.width;
+  // Calculate how many canvas pixels correspond to one page's usable height
+  const pxPerMm = canvas.width / usableWidth;
+  const pageSliceHeightPx = Math.floor(usableHeightMm * pxPerMm);
+  const totalPages = Math.max(1, Math.ceil(canvas.height / pageSliceHeightPx));
 
-  let heightLeft = imgHeight;
-  let position = margin;
+  const pageCanvas = document.createElement('canvas');
+  const pageCtx = pageCanvas.getContext('2d');
 
-  pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-  heightLeft -= usableHeight;
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    if (pageIdx > 0) pdf.addPage();
 
-  while (heightLeft > 0) {
-    position = margin - (imgHeight - heightLeft);
-    pdf.addPage();
-    pdf.addImage(imgData, 'PNG', margin, position, imgWidth, imgHeight);
-    heightLeft -= usableHeight;
+    const srcY = pageIdx * pageSliceHeightPx;
+    const sliceHeightPx = Math.min(pageSliceHeightPx, canvas.height - srcY);
+
+    pageCanvas.width = canvas.width;
+    pageCanvas.height = sliceHeightPx;
+    if (pageCtx) {
+      pageCtx.fillStyle = '#ffffff';
+      pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+      pageCtx.drawImage(
+        canvas,
+        0,
+        srcY,
+        canvas.width,
+        sliceHeightPx,
+        0,
+        0,
+        canvas.width,
+        sliceHeightPx
+      );
+    }
+
+    const sliceImg = pageCanvas.toDataURL('image/png');
+    const sliceHeightMm = sliceHeightPx / pxPerMm;
+    pdf.addImage(sliceImg, 'PNG', marginX, marginTop, usableWidth, sliceHeightMm);
+
+    // Page number footer
+    pdf.setFontSize(8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(
+      `Page ${pageIdx + 1} of ${totalPages}`,
+      pageWidth - marginX,
+      pageHeight - 6,
+      { align: 'right' }
+    );
   }
 
   pdf.save(fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);

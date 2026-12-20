@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
   AlertTriangle,
   BarChart3,
+  BookOpen,
   Boxes,
   Calculator,
+  FileSpreadsheet,
   LayoutDashboard,
   LogOut,
   Menu,
   Receipt,
+  RotateCcw,
+  RotateCw,
   Settings,
   ShoppingCart,
   Users,
@@ -16,6 +20,7 @@ import {
   Banknote,
   X,
 } from 'lucide-react';
+import { ensurePreviousMonthBackup } from '../lib/excelBackupUtils';
 import { useAuth } from '../context/AuthContext';
 import { OilDropLogo } from './OilDropLogo';
 import { SimpleCalculator } from './SimpleCalculator';
@@ -31,12 +36,16 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/inventory', label: 'Inventory', icon: Boxes },
   { to: '/sales', label: 'Sales', icon: Receipt },
+  { to: '/sales-return', label: 'Sales Return', icon: RotateCcw },
   { to: '/purchases', label: 'Purchases', icon: ShoppingCart, ownerOnly: true },
+  { to: '/supplier-return', label: 'Supplier Return', icon: RotateCw, ownerOnly: true },
   { to: '/suppliers', label: 'Suppliers', icon: Users, ownerOnly: true },
   { to: '/cash-credit', label: 'Cash & Credit', icon: Banknote },
+  { to: '/ledgers', label: 'Ledgers', icon: BookOpen, ownerOnly: true },
   { to: '/expenses', label: 'Expenses', icon: Wallet },
   { to: '/demand', label: 'Demand', icon: AlertTriangle },
   { to: '/reports', label: 'Reports', icon: BarChart3, ownerOnly: true },
+  { to: '/backups', label: 'Backups & Reset', icon: FileSpreadsheet, ownerOnly: true },
   { to: '/settings', label: 'Settings', icon: Settings, ownerOnly: true },
 ];
 
@@ -44,6 +53,12 @@ export const AppLayout: React.FC = () => {
   const { shop, logoUrl, membership, isOwner, user, signOut } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [calcOpen, setCalcOpen] = useState(false);
+
+  useEffect(() => {
+    if (isOwner && shop?.id) {
+      void ensurePreviousMonthBackup(shop.id);
+    }
+  }, [isOwner, shop?.id]);
 
   const visibleNav = NAV_ITEMS.filter((item) => !item.ownerOnly || isOwner);
   const mobileBottomNav = visibleNav.filter((item) =>

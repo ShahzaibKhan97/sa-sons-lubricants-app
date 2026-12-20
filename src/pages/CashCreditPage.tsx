@@ -1,7 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Banknote, CreditCard, Edit3, Plus, Search, User, UserPlus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Banknote, CreditCard, Edit3, Plus, Receipt, Search, User, UserPlus, X } from 'lucide-react';
+import { AttachmentManager } from '../components/AttachmentManager';
+import { BusinessHeader } from '../components/BusinessHeader';
 import { CustomerProfileModal } from '../components/CustomerProfileModal';
 import { DescriptionCell } from '../components/DescriptionCell';
+import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -16,7 +20,8 @@ type ProductRow = Tables<'products'>;
 type UnitRow = Tables<'units'>;
 
 export const CashCreditPage: React.FC = () => {
-  const { shop } = useAuth();
+  const { shop, logoUrl, user } = useAuth();
+  const receiptPrintRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<'credit' | 'cash' | 'receipts'>('credit');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -35,8 +40,13 @@ export const CashCreditPage: React.FC = () => {
   const [receiveBalance, setReceiveBalance] = useState(0);
   const [receiveAmount, setReceiveAmount] = useState('');
   const [receiveDate, setReceiveDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [receiveMethod, setReceiveMethod] = useState<
+    'cash' | 'bank_transfer' | 'jazzcash' | 'easypaisa' | 'other'
+  >('cash');
   const [receiveNotes, setReceiveNotes] = useState('');
+  const [receiveFiles, setReceiveFiles] = useState<File[]>([]);
   const [savingPayment, setSavingPayment] = useState(false);
+  const [viewReceiptPayment, setViewReceiptPayment] = useState<PaymentRow | null>(null);
 
   // Add Customer Modal
   const [addCustOpen, setAddCustOpen] = useState(false);
@@ -178,16 +188,24 @@ export const CashCreditPage: React.FC = () => {
 
         const latestBill = custCreditSales[0];
         const latestBillAmount = latestBill ? Number(latestBill.total_amount || 0) : 0;
-        const previousBalance = latestBill
+        const linkedForLatest = new Set(
+          payments.filter((p) => latestBill && p.transaction_id === latestBill.id).map((p) => p.id)
+        );
+        const rawPrev = latestBill
           ? ledgerEntries
               .filter(
                 (l) =>
                   l.party_id === c.id &&
                   l.transaction_id !== latestBill.id &&
-                  (l.entry_type === 'opening_balance' || l.created_at <= latestBill.created_at)
+                  (!l.payment_id || !linkedForLatest.has(l.payment_id)) &&
+                  (l.entry_type === 'opening_balance' ||
+                    l.entry_date < latestBill.transaction_date ||
+                    (l.entry_date === latestBill.transaction_date &&
+                      l.created_at <= latestBill.created_at))
               )
               .reduce((sum, l) => sum + Number(l.debit || 0) - Number(l.credit || 0), 0)
           : Math.max(0, ledgerBal);
+        const previousBalance = Math.max(0, rawPrev);
 
         return {
           customer: c,
@@ -198,6 +216,7 @@ export const CashCreditPage: React.FC = () => {
           totalPurchased,
           totalPaid: advanceOnBills + directPayments,
           remainingBalance: Math.max(0, ledgerBal),
+          advanceCredit: ledgerBal < 0 ? Math.abs(ledgerBal) : 0,
         };
       })
       .filter((row) => {
@@ -261,7 +280,9 @@ export const CashCreditPage: React.FC = () => {
     setReceiveBalance(balance);
     setReceiveAmount(balance > 0 ? String(balance) : '');
     setReceiveDate(new Date().toISOString().slice(0, 10));
+    setReceiveMethod('cash');
     setReceiveNotes('');
+    setReceiveFiles([]);
     setFeedback(null);
   };
 
@@ -274,23 +295,43 @@ export const CashCreditPage: React.FC = () => {
       return;
     }
 
+    const receiptRef = `RCPT-${Date.now().toString().slice(-6)}`;
     setSavingPayment(true);
-    const { error } = await supabase.from('payments').insert({
-      shop_id: shop.id,
-      party_id: receiveCustomer.id,
-      payment_type: 'received',
-      payment_method: 'cash',
-      amount: amt,
-      payment_date: receiveDate,
-      notes: receiveNotes.trim() || `Credit payment from ${receiveCustomer.name}`,
-      status: 'active',
-    });
-    setSavingPayment(false);
+    const { data: insertedPay, error } = await supabase
+      .from('payments')
+      .insert({
+        shop_id: shop.id,
+        party_id: receiveCustomer.id,
+        payment_type: 'received',
+        payment_method: receiveMethod,
+        amount: amt,
+        payment_date: receiveDate,
+        reference_number: receiptRef,
+        notes: receiveNotes.trim() || `Credit payment from ${receiveCustomer.name}`,
+        status: 'active',
+      })
+      .select()
+      .single();
 
     if (error) {
+      setSavingPayment(false);
       setFeedback({ type: 'error', text: error.message });
       return;
     }
+
+    if (insertedPay && receiveFiles.length > 0) {
+      await uploadPendingAttachments({
+        shopId: shop.id,
+        userId: user?.id ?? null,
+        files: receiveFiles,
+        recordType: 'payment',
+        recordId: insertedPay.id,
+        attachmentType: 'payment_screenshot',
+        folder: 'payments',
+      });
+      setReceiveFiles([]);
+    }
+    setSavingPayment(false);
 
     setReceiveCustomer(null);
     setFeedback({
@@ -298,6 +339,9 @@ export const CashCreditPage: React.FC = () => {
       text: `Received ${formatCurrency(amt)} from ${receiveCustomer.name}. Balance & Cash updated (not counted as new sale).`,
     });
     await loadAll();
+    if (insertedPay) {
+      setViewReceiptPayment(insertedPay);
+    }
   };
 
   const handleAddCustomer = async (e: React.FormEvent) => {
@@ -498,7 +542,12 @@ export const CashCreditPage: React.FC = () => {
                         {formatCurrency(row.totalPaid)}
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold text-red-700">
-                        {formatCurrency(row.remainingBalance)}
+                        <div>{formatCurrency(row.remainingBalance)}</div>
+                        {row.advanceCredit > 0 && (
+                          <div className="text-[10px] font-semibold text-emerald-700">
+                            Advance: {formatCurrency(row.advanceCredit)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
@@ -595,7 +644,16 @@ export const CashCreditPage: React.FC = () => {
                       <td className="px-4 py-3 text-right font-bold text-emerald-700">
                         {formatCurrency(p.amount)}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setViewReceiptPayment(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-navy-900 text-white text-xs font-semibold cursor-pointer"
+                          title="View / PDF / WhatsApp Receipt"
+                        >
+                          <Receipt className="w-3.5 h-3.5 text-gold-400" />
+                          Receipt
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -650,14 +708,34 @@ export const CashCreditPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
-                <input
-                  type="date"
-                  value={receiveDate}
-                  onChange={(e) => setReceiveDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={receiveDate}
+                    onChange={(e) => setReceiveDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Method</label>
+                  <select
+                    value={receiveMethod}
+                    onChange={(e) =>
+                      setReceiveMethod(
+                        e.target.value as 'cash' | 'bank_transfer' | 'jazzcash' | 'easypaisa' | 'other'
+                      )
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="jazzcash">JazzCash</option>
+                    <option value="easypaisa">Easypaisa</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -671,6 +749,11 @@ export const CashCreditPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
               </div>
+              <PendingFilePicker
+                files={receiveFiles}
+                onChange={setReceiveFiles}
+                label="Upload Payment Proof / Screenshot (Optional)"
+              />
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -842,6 +925,99 @@ export const CashCreditPage: React.FC = () => {
             openReceivePayment(c, bal);
           }}
         />
+      )}
+
+      {/* Payment Receipt & Proof Attachment Modal */}
+      {viewReceiptPayment && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden my-auto">
+            <div className="no-print bg-navy-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="font-bold text-sm">
+                Payment Receipt — {viewReceiptPayment.reference_number || 'RECEIPT'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewReceiptPayment(null)}
+                className="p-1 rounded hover:bg-navy-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+              {(() => {
+                const cust = partyMap.get(viewReceiptPayment.party_id);
+                const remBal = Math.max(
+                  0,
+                  ledgerEntries
+                    .filter((l) => l.party_id === viewReceiptPayment.party_id)
+                    .reduce((s, l) => s + Number(l.debit || 0) - Number(l.credit || 0), 0)
+                );
+                const rcptNo = viewReceiptPayment.reference_number || `RCPT-${viewReceiptPayment.id.slice(0, 6).toUpperCase()}`;
+                return (
+                  <>
+                    <DocumentActionsBar
+                      targetRef={receiptPrintRef}
+                      fileName={`Receipt-${rcptNo}`}
+                      recipientName={cust?.name || 'Customer'}
+                      recipientPhone={cust?.whatsapp_number || cust?.phone}
+                      whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'} — Payment Receipt*\nReceipt #: ${rcptNo}\nCustomer: ${cust?.name || 'Customer'}\nDate: ${formatDateDisplay(viewReceiptPayment.payment_date)}\nAmount Received: ${formatCurrency(viewReceiptPayment.amount)}\nMethod: ${viewReceiptPayment.payment_method.replace('_', ' ')}\nRemaining Balance: ${formatCurrency(remBal)}`}
+                    />
+                    <div ref={receiptPrintRef} className="border border-slate-200 rounded-xl p-5 space-y-3 bg-white">
+                      <BusinessHeader
+                        shop={shop}
+                        logoUrl={logoUrl}
+                        documentTitle="PAYMENT RECEIPT"
+                        documentMeta={`Receipt #: ${rcptNo}`}
+                      />
+                      <div className="grid grid-cols-2 gap-3 text-xs border-y border-slate-200 py-3">
+                        <div>
+                          <div className="text-slate-500">Customer Name</div>
+                          <div className="font-bold text-navy-900 text-sm">{cust?.name || 'Customer'}</div>
+                          {cust?.phone && <div className="text-slate-600">{cust.phone}</div>}
+                        </div>
+                        <div className="text-right">
+                          <div className="text-slate-500">Date &amp; Time</div>
+                          <div className="font-semibold text-navy-900">
+                            {formatDateDisplay(viewReceiptPayment.payment_date)} · {(viewReceiptPayment.payment_time || '').slice(0, 5)}
+                          </div>
+                          <div className="uppercase mt-0.5">
+                            Method: <strong>{viewReceiptPayment.payment_method.replace('_', ' ')}</strong>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-slate-600">Amount Received</span>
+                          <span className="font-extrabold text-emerald-700 text-base">
+                            {formatCurrency(viewReceiptPayment.amount)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between border-t border-slate-200 pt-1.5">
+                          <span className="font-semibold text-slate-700">Remaining Outstanding Balance</span>
+                          <span className="font-extrabold text-amber-700">
+                            {formatCurrency(remBal)}
+                          </span>
+                        </div>
+                        {viewReceiptPayment.notes && (
+                          <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-2 mt-2">
+                            <strong>Description:</strong> {viewReceiptPayment.notes}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <AttachmentManager
+                      recordType="payment"
+                      recordId={viewReceiptPayment.id}
+                      attachmentType="payment_screenshot"
+                      folder="payments"
+                    />
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

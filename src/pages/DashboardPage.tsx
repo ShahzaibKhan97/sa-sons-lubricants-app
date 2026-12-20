@@ -17,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import { computeFifoLedger, type FifoSaleItemCost } from '../lib/fifoUtils';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { computeProfitSummary } from '../lib/profitUtils';
+import { parseSalesReturnFromMovement, type SalesReturnRecord } from '../lib/returnsUtils';
 import { supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
 
@@ -47,6 +48,7 @@ export const DashboardPage: React.FC = () => {
   const [allPostedSales, setAllPostedSales] = useState<TxRow[]>([]);
   const [allPostedSaleItems, setAllPostedSaleItems] = useState<TxItemRow[]>([]);
   const [allCustomerPayments, setAllCustomerPayments] = useState<PaymentRow[]>([]);
+  const [allSalesReturns, setAllSalesReturns] = useState<SalesReturnRecord[]>([]);
 
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 7)}-01`;
@@ -220,6 +222,12 @@ export const DashboardPage: React.FC = () => {
       setAllPostedSales(allTx.filter((t) => t.transaction_type === 'sale'));
       setAllPostedSaleItems(allItems);
       setAllCustomerPayments(allCustPayRes.data ?? []);
+      const parsedRets: SalesReturnRecord[] = [];
+      for (const m of allMovRes.data ?? []) {
+        const sr = parseSalesReturnFromMovement(m);
+        if (sr) parsedRets.push(sr);
+      }
+      setAllSalesReturns(parsedRets);
 
       const weekAhead = (() => {
         const d = new Date();
@@ -251,6 +259,7 @@ export const DashboardPage: React.FC = () => {
     const tSales = monthSales.filter((s) => s.transaction_date === today);
     const tExp = monthExpenses.filter((e) => e.expense_date === today);
     const tPay = monthPayments.filter((p) => p.payment_date === today);
+    const tRets = allSalesReturns.filter((r) => r.returnDate === today);
     return computeProfitSummary({
       sales: tSales,
       saleItems: allPostedSaleItems.length > 0 ? allPostedSaleItems : monthSaleItems,
@@ -262,10 +271,12 @@ export const DashboardPage: React.FC = () => {
       fifoItemCosts,
       allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
       allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
+      salesReturns: tRets,
     });
-  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, today, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]);
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, today, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments, allSalesReturns]);
 
   const monthSummary = useMemo(() => {
+    const mRets = allSalesReturns.filter((r) => r.returnDate >= monthStart && r.returnDate <= today);
     return computeProfitSummary({
       sales: monthSales,
       saleItems: allPostedSaleItems.length > 0 ? allPostedSaleItems : monthSaleItems,
@@ -277,8 +288,9 @@ export const DashboardPage: React.FC = () => {
       fifoItemCosts,
       allSales: allPostedSales.length > 0 ? allPostedSales : undefined,
       allCreditPayments: allCustomerPayments.length > 0 ? allCustomerPayments : undefined,
+      salesReturns: mRets,
     });
-  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments]);
+  }, [monthSales, monthSaleItems, monthExpenses, monthPayments, products, units, conversions, fifoItemCosts, allPostedSales, allPostedSaleItems, allCustomerPayments, allSalesReturns, monthStart, today]);
 
   const outOfStockProducts = products.filter((p) => p.is_out_of_stock);
   const lowStockProducts = products.filter((p) => !p.is_out_of_stock && p.is_low_stock);
