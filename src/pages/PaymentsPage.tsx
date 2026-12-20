@@ -3,6 +3,7 @@ import { Ban, CreditCard, Eye, Plus, Search, X } from 'lucide-react';
 import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -385,22 +386,21 @@ export const PaymentsPage: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   {paymentType === 'received' ? 'Customer *' : 'Supplier *'}
                 </label>
-                <select
+                <SearchableSelect
                   required
                   value={partyId}
-                  onChange={(e) => {
-                    setPartyId(e.target.value);
+                  onChange={(val) => {
+                    setPartyId(val);
                     setTransactionId('');
                   }}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                >
-                  {eligibleParties.length === 0 && <option value="">No eligible parties</option>}
-                  {eligibleParties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  options={eligibleParties.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    subLabel: p.phone || undefined,
+                  }))}
+                  placeholder={paymentType === 'received' ? 'Search customer...' : 'Search supplier...'}
+                  emptyText="No eligible parties found"
+                />
               </div>
 
               <div>

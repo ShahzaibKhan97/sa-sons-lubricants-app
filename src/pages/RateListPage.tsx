@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, isValidManualBpCode } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -816,18 +817,19 @@ export const RateListPage: React.FC = () => {
                   <label className="block text-sm font-medium text-slate-700 mb-1">
                     Link Product (for Auto B.P)
                   </label>
-                  <select
+                  <SearchableSelect
                     value={fProductId}
-                    onChange={(e) => setFProductId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    <option value="">Not linked</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} {p.packaging_size ? `(${p.packaging_size})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setFProductId}
+                    options={[
+                      { value: '', label: 'Not linked' },
+                      ...products.map((p) => ({
+                        value: p.id,
+                        label: `${p.name}${p.packaging_size ? ` (${p.packaging_size})` : ''}`,
+                      })),
+                    ]}
+                    placeholder="Search product to link..."
+                    emptyText="No products found"
+                  />
                 </div>
 
                 <div>

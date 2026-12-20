@@ -69,6 +69,7 @@ export const DashboardPage: React.FC = () => {
       ledgerRes,
       partiesRes,
       recentRes,
+      allMovResEarly,
     ] = await Promise.all([
       supabase
         .from('v_product_stock')
@@ -102,13 +103,13 @@ export const DashboardPage: React.FC = () => {
         .lte('payment_date', today),
       supabase
         .from('business_transactions')
-        .select('bill_type, total_amount, paid_amount')
+        .select('id, bill_type, total_amount, paid_amount')
         .eq('shop_id', shop.id)
         .eq('transaction_type', 'sale')
         .eq('status', 'posted'),
       supabase
         .from('payments')
-        .select('amount')
+        .select('amount, transaction_id')
         .eq('shop_id', shop.id)
         .eq('status', 'active')
         .eq('payment_type', 'received'),
@@ -130,6 +131,7 @@ export const DashboardPage: React.FC = () => {
         .order('transaction_date', { ascending: false })
         .order('created_at', { ascending: false })
         .limit(6),
+      supabase.from('stock_movements').select('*').eq('shop_id', shop.id),
     ]);
 
     const mSales = monthSalesRes.data ?? [];
@@ -159,18 +161,36 @@ export const DashboardPage: React.FC = () => {
       if (bal > 0) remCredit += bal;
     }
 
-    // All-time cash received (cash sales + credit payments received)
-    const cashFromAllSales = (allSalesRes.data ?? []).reduce((sum, s) => {
-      const paid = Number(s.paid_amount || 0);
-      if (s.bill_type === 'cash') {
-        return sum + (paid > 0 ? paid : Number(s.total_amount || 0));
+    // All-time cash received (avoid double-counting linked payments; deduct cash sales-return refunds)
+    const allLinkedByTx = new Map<string, number>();
+    for (const p of allPayRes.data ?? []) {
+      if (p.transaction_id) {
+        allLinkedByTx.set(
+          p.transaction_id,
+          (allLinkedByTx.get(p.transaction_id) ?? 0) + Number(p.amount || 0)
+        );
       }
-      return sum + paid;
+    }
+    const cashFromAllSales = (allSalesRes.data ?? []).reduce((sum, s) => {
+      const linked = allLinkedByTx.get(s.id) ?? 0;
+      const rawPaid = Number(s.paid_amount || 0);
+      if (s.bill_type === 'cash') {
+        const effPaid = rawPaid > 0 ? rawPaid : Number(s.total_amount || 0);
+        return sum + Math.max(0, effPaid - linked);
+      }
+      return sum + Math.max(0, rawPaid - linked);
     }, 0);
     const cashFromAllPayments = (allPayRes.data ?? []).reduce(
       (sum, p) => sum + Number(p.amount || 0),
       0
     );
+    let allTimeCashRefunds = 0;
+    for (const m of allMovResEarly.data ?? []) {
+      const sr = parseSalesReturnFromMovement(m);
+      if (sr && sr.refundMethod === 'cash') {
+        allTimeCashRefunds += Number(sr.refundAmount || 0);
+      }
+    }
 
     setProducts(stockRes.data ?? []);
     setUnits(unitRes.data ?? []);
@@ -180,7 +200,7 @@ export const DashboardPage: React.FC = () => {
     setMonthExpenses(monthExpRes.data ?? []);
     setMonthPayments(monthPayRes.data ?? []);
     setTotalRemainingCredit(remCredit);
-    setAllTimeCashReceived(cashFromAllSales + cashFromAllPayments);
+    setAllTimeCashReceived(Math.max(0, cashFromAllSales + cashFromAllPayments - allTimeCashRefunds));
     setRecentSales(recentRes.data ?? []);
 
     if (isOwner) {

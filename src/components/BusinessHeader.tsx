@@ -50,7 +50,7 @@ export const BusinessHeader: React.FC<BusinessHeaderProps> = ({
 
       {documentTitle && (
         <div className="sm:text-right">
-          <div className="inline-block bg-navy-900 text-gold-400 px-3 py-1 rounded text-sm font-bold tracking-wide uppercase">
+          <div className="inline-block bg-navy-900 text-gold-400 px-3 py-1.5 rounded text-sm font-bold tracking-wide uppercase leading-normal">
             {documentTitle}
           </div>
           {documentMeta && (

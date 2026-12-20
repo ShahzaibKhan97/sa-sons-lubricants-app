@@ -244,8 +244,11 @@ export const DemandPage: React.FC = () => {
                                 )
                               );
                             }}
-                            className="w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-bold text-navy-900"
+                            className="no-print w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-bold text-navy-900"
                           />
+                          <span className="print-only font-bold text-navy-900">
+                            {formatNumber(Number(item.demandQty || 0))}
+                          </span>
                           <span className="text-xs text-slate-500">
                             {item.stock.base_unit_short_name}
                           </span>

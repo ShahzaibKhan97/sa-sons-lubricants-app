@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Banknote, CreditCard, Edit3, Plus, Receipt, Search, User, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Ban, Banknote, CreditCard, Edit3, Plus, Receipt, Search, User, UserPlus, X } from 'lucide-react';
 import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { CustomerProfileModal } from '../components/CustomerProfileModal';
@@ -165,17 +165,47 @@ export const CashCreditPage: React.FC = () => {
           (sum, s) => sum + Number(s.total_amount || 0),
           0
         );
-        const advanceOnBills = custCreditSales.reduce(
-          (sum, s) => sum + Number(s.paid_amount || 0),
+        const custPaymentRows = payments.filter((p) => p.party_id === c.id);
+        const linkedByTx = new Map<string, number>();
+        for (const p of custPaymentRows) {
+          if (p.transaction_id) {
+            linkedByTx.set(
+              p.transaction_id,
+              (linkedByTx.get(p.transaction_id) ?? 0) + Number(p.amount || 0)
+            );
+          }
+        }
+        const upfrontOnBills = custCreditSales.reduce((sum, s) => {
+          const linked = linkedByTx.get(s.id) ?? 0;
+          return sum + Math.max(0, Number(s.paid_amount || 0) - linked);
+        }, 0);
+        const directPayments = custPaymentRows.reduce(
+          (sum, p) => sum + Number(p.amount || 0),
           0
         );
-        const directPayments = payments
-          .filter((p) => p.party_id === c.id)
-          .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 
         const ledgerBal = ledgerEntries
           .filter((l) => l.party_id === c.id)
           .reduce((sum, l) => sum + Number(l.debit || 0) - Number(l.credit || 0), 0);
+
+        // Non-destructive duplicate payment check (same amount + date for same customer)
+        const paySigCounts = new Map<string, number>();
+        for (const p of custPaymentRows) {
+          const sig = `${Number(p.amount || 0).toFixed(2)}|${p.payment_date}`;
+          paySigCounts.set(sig, (paySigCounts.get(sig) ?? 0) + 1);
+        }
+        const hasDuplicatePayments = Array.from(paySigCounts.values()).some((cnt) => cnt > 1);
+
+        // Ledger vs transaction-based reconciliation check (excluding opening/adjustments)
+        const openingAndAdj = ledgerEntries
+          .filter(
+            (l) =>
+              l.party_id === c.id &&
+              (l.entry_type === 'opening_balance' || l.entry_type === 'adjustment')
+          )
+          .reduce((sum, l) => sum + Number(l.debit || 0) - Number(l.credit || 0), 0);
+        const expectedBal = openingAndAdj + totalPurchased - (upfrontOnBills + directPayments);
+        const hasLedgerMismatch = Math.abs(ledgerBal - expectedBal) > 0.5;
 
         const descriptions = [
           ...custCreditSales.map((s) => s.notes?.trim()).filter(Boolean),
@@ -214,9 +244,11 @@ export const CashCreditPage: React.FC = () => {
           previousBalance,
           latestBillAmount,
           totalPurchased,
-          totalPaid: advanceOnBills + directPayments,
+          totalPaid: upfrontOnBills + directPayments,
           remainingBalance: Math.max(0, ledgerBal),
           advanceCredit: ledgerBal < 0 ? Math.abs(ledgerBal) : 0,
+          hasDuplicatePayments,
+          hasLedgerMismatch,
         };
       })
       .filter((row) => {
@@ -256,6 +288,45 @@ export const CashCreditPage: React.FC = () => {
       );
     });
   }, [payments, partyMap, search]);
+
+  const duplicatePaymentIds = useMemo(() => {
+    const groups = new Map<string, PaymentRow[]>();
+    for (const p of payments) {
+      const sig = `${p.party_id}|${Number(p.amount || 0).toFixed(2)}|${p.payment_date}`;
+      const list = groups.get(sig) ?? [];
+      list.push(p);
+      groups.set(sig, list);
+    }
+    const ids = new Set<string>();
+    for (const list of groups.values()) {
+      if (list.length > 1) {
+        for (const p of list) ids.add(p.id);
+      }
+    }
+    return ids;
+  }, [payments]);
+
+  const handleVoidDuplicatePayment = async (p: PaymentRow) => {
+    const custNameStr = partyMap.get(p.party_id)?.name ?? 'Customer';
+    const reason = window.prompt(
+      `Void payment of ${formatCurrency(p.amount)} from ${custNameStr} (${formatDateDisplay(p.payment_date)})?\nEnter reason (record stays safely in history as void):`,
+      'Duplicate payment entry'
+    );
+    if (!reason || !reason.trim()) return;
+    const { error } = await supabase
+      .from('payments')
+      .update({ status: 'void', void_reason: reason.trim() })
+      .eq('id', p.id);
+    if (error) {
+      setFeedback({ type: 'error', text: error.message });
+    } else {
+      setFeedback({
+        type: 'success',
+        text: `Payment voided (${formatCurrency(p.amount)}). Ledger balance updated safely.`,
+      });
+      await loadAll();
+    }
+  };
 
   const totalCashSales = useMemo(
     () =>
@@ -425,6 +496,32 @@ export const CashCreditPage: React.FC = () => {
         </div>
       )}
 
+      {(duplicatePaymentIds.size > 0 ||
+        customerCreditRows.some((r) => r.hasLedgerMismatch)) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-sm text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <strong>Account Check Notice:</strong>{' '}
+              {duplicatePaymentIds.size > 0 &&
+                `${duplicatePaymentIds.size} possible duplicate payment entries detected (same customer, amount & date). `}
+              {customerCreditRows.some((r) => r.hasLedgerMismatch) &&
+                `Some customer ledger totals differ from billed totals minus payments. `}
+              Review entries in Cash Receiving Record — nothing is auto-deleted.
+            </div>
+          </div>
+          {tab !== 'receipts' && duplicatePaymentIds.size > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab('receipts')}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Review Payments
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Tabs & Search */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="flex gap-2">
@@ -520,6 +617,14 @@ export const CashCreditPage: React.FC = () => {
                           <div className="font-bold text-navy-900 group-hover:text-gold-600 group-hover:underline flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-navy-700" />
                             <span>{row.customer.name}</span>
+                            {(row.hasDuplicatePayments || row.hasLedgerMismatch) && (
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold"
+                                title="Check Cash Receiving Record for possible duplicate or mismatched entry"
+                              >
+                                Check
+                              </span>
+                            )}
                           </div>
                           {row.customer.phone && (
                             <div className="text-xs text-slate-500 pl-5">{row.customer.phone}</div>
@@ -630,13 +735,20 @@ export const CashCreditPage: React.FC = () => {
                     </td>
                   </tr>
                 ) : (
-                  filteredPayments.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/70">
+                  filteredPayments.map((p) => {
+                    const isDup = duplicatePaymentIds.has(p.id);
+                    return (
+                    <tr key={p.id} className={isDup ? 'bg-amber-50/70 hover:bg-amber-50' : 'hover:bg-slate-50/70'}>
                       <td className="px-4 py-3 text-slate-600">
                         {formatDateDisplay(p.payment_date)}
                       </td>
                       <td className="px-4 py-3 font-semibold text-navy-900">
-                        {partyMap.get(p.party_id)?.name || 'Customer'}
+                        <span>{partyMap.get(p.party_id)?.name || 'Customer'}</span>
+                        {isDup && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 text-[10px] font-bold">
+                            Possible Duplicate
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <DescriptionCell text={p.notes} />
@@ -665,9 +777,19 @@ export const CashCreditPage: React.FC = () => {
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleVoidDuplicatePayment(p)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer"
+                          title="Void payment (reverses ledger safely without deleting)"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          {isDup ? 'Void Dup' : ''}
+                        </button>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
