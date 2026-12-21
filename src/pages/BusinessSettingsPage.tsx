@@ -1,8 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { Building2, CheckCircle2, Edit3, Shield, Upload, UserPlus, Users, X } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { OilDropLogo } from '../components/OilDropLogo';
+import {
+  compressImageIfNeeded,
+  resolveUploadMimeType,
+  validateAttachmentFile,
+} from '../components/PendingFilePicker';
 import { useAuth } from '../context/AuthContext';
 import { ATTACHMENTS_BUCKET, supabase } from '../lib/supabase';
 import type { Database, Tables } from '../types/database';
@@ -63,6 +68,7 @@ export const BusinessSettingsPage: React.FC = () => {
 
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [members, setMembers] = useState<Tables<'shop_members'>[]>([]);
@@ -144,44 +150,60 @@ export const BusinessSettingsPage: React.FC = () => {
   };
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !shop) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const input = e.target;
+    const rawFile = input.files?.[0];
+    if (!rawFile || !shop) {
+      input.value = '';
+      return;
+    }
 
-    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowed.includes(file.type)) {
-      setMessage({ type: 'error', text: 'Logo must be PNG, JPEG, or WebP.' });
+    const validationErr = validateAttachmentFile(rawFile, true);
+    if (validationErr) {
+      setMessage({ type: 'error', text: validationErr });
+      input.value = '';
       return;
     }
 
     setUploadingLogo(true);
     setMessage(null);
 
-    const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
-    const filePath = `${shop.id}/logo/shop-logo-${Date.now()}.${ext}`;
+    try {
+      const file = await compressImageIfNeeded(rawFile);
+      const mime = resolveUploadMimeType(file);
+      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+      const filePath = `${shop.id}/logo/shop-logo-${Date.now()}.${ext}`;
 
-    const { error: uploadErr } = await supabase.storage
-      .from(ATTACHMENTS_BUCKET)
-      .upload(filePath, file, { upsert: true, contentType: file.type });
+      const { error: uploadErr } = await supabase.storage
+        .from(ATTACHMENTS_BUCKET)
+        .upload(filePath, file, { upsert: true, contentType: mime });
 
-    if (uploadErr) {
-      setMessage({ type: 'error', text: uploadErr.message });
+      if (uploadErr) {
+        setMessage({ type: 'error', text: uploadErr.message });
+        return;
+      }
+
+      const { error: updateErr } = await supabase
+        .from('shops')
+        .update({ logo_path: filePath, updated_at: new Date().toISOString() })
+        .eq('id', shop.id);
+
+      if (updateErr) {
+        setMessage({ type: 'error', text: updateErr.message });
+      } else {
+        await refreshShop();
+        setMessage({ type: 'success', text: 'Shop logo uploaded securely to private storage.' });
+      }
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Logo upload failed.',
+      });
+    } finally {
       setUploadingLogo(false);
-      return;
+      input.value = '';
     }
-
-    const { error: updateErr } = await supabase
-      .from('shops')
-      .update({ logo_path: filePath, updated_at: new Date().toISOString() })
-      .eq('id', shop.id);
-
-    if (updateErr) {
-      setMessage({ type: 'error', text: updateErr.message });
-    } else {
-      await refreshShop();
-      setMessage({ type: 'success', text: 'Shop logo uploaded securely to private storage.' });
-    }
-    setUploadingLogo(false);
-    e.target.value = '';
   };
 
   const handleClearLogo = async () => {
@@ -485,17 +507,29 @@ export const BusinessSettingsPage: React.FC = () => {
           </h2>
           <div className="flex flex-col items-center gap-4 py-3">
             <OilDropLogo size={96} logoUrl={logoUrl} />
-            <label className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gold-500 hover:bg-gold-600 text-navy-950 font-semibold text-sm cursor-pointer transition">
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/heic,.png,.jpg,.jpeg,.webp,.heic"
+              className="sr-only"
+              tabIndex={-1}
+              disabled={uploadingLogo}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => void handleLogoUpload(e)}
+            />
+            <button
+              type="button"
+              disabled={uploadingLogo}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                logoInputRef.current?.click();
+              }}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-gold-500 hover:bg-gold-600 text-navy-950 font-semibold text-sm cursor-pointer transition disabled:opacity-60"
+            >
               <Upload className="w-4 h-4" />
               {uploadingLogo ? 'Uploading...' : 'Upload Custom Logo'}
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className="hidden"
-                disabled={uploadingLogo}
-                onChange={(e) => void handleLogoUpload(e)}
-              />
-            </label>
+            </button>
             {shop?.logo_path && (
               <button
                 type="button"

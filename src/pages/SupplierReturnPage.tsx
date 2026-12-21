@@ -3,7 +3,7 @@ import { Eye, Plus, RotateCw, Search, X } from 'lucide-react';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { computeFifoLedger, type StockBatch } from '../lib/fifoUtils';
@@ -266,16 +266,25 @@ export const SupplierReturnPage: React.FC = () => {
 
     let attachmentPath: string | null = null;
     if (pendingFiles.length > 0) {
-      const paths = await uploadPendingAttachments({
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: pendingFiles.slice(0, 1),
         recordType: 'transaction',
-        recordId: originalBillId || crypto.randomUUID(),
+        recordId: originalBillId || null,
         attachmentType: 'other',
         folder: 'purchases',
+        skipMetadataInsert: !originalBillId,
       });
-      attachmentPath = paths[0] ?? null;
+      if (upRes.failed.length > 0) {
+        setSaving(false);
+        setFeedback({
+          type: 'error',
+          text: `Image upload failed (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). Your return form data has been kept — please retry.`,
+        });
+        return;
+      }
+      attachmentPath = upRes.uploadedPaths[0] ?? null;
     }
 
     const notePayload = encodeSupplierReturnNotes({

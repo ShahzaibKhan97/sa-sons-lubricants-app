@@ -4,7 +4,7 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
@@ -414,8 +414,9 @@ export const PurchasesPage: React.FC = () => {
       }
     }
 
+    let uploadWarning: string | null = null;
     if (pendingFiles.length > 0) {
-      await uploadPendingAttachments({
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: pendingFiles,
@@ -424,15 +425,24 @@ export const PurchasesPage: React.FC = () => {
         attachmentType: 'purchase_bill',
         folder: 'purchases',
       });
-      setPendingFiles([]);
+      if (upRes.failed.length > 0) {
+        uploadWarning = `Purchase saved, but ${upRes.failed.length} attachment(s) failed (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). Retry inside the purchase bill below.`;
+        setPendingFiles(upRes.failedFiles);
+      } else {
+        setPendingFiles([]);
+      }
     }
 
     setModalOpen(false);
     setSaving(false);
-    setFeedback({
-      type: 'success',
-      text: `${updatedTx.invoice_number} saved as ${targetStatus.toUpperCase()}. Stock and Rate List Auto B.P synchronized.`,
-    });
+    if (uploadWarning) {
+      setFeedback({ type: 'error', text: uploadWarning });
+    } else {
+      setFeedback({
+        type: 'success',
+        text: `${updatedTx.invoice_number} saved as ${targetStatus.toUpperCase()}. Stock and Rate List Auto B.P synchronized.${pendingFiles.length > 0 ? ' Attachment(s) uploaded permanently.' : ''}`,
+      });
+    }
     await loadAll();
     await openViewPurchase(updatedTx);
   };

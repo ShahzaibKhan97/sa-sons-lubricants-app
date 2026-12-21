@@ -5,7 +5,7 @@ import { BusinessHeader } from '../components/BusinessHeader';
 import { CustomerProfileModal } from '../components/CustomerProfileModal';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -390,8 +390,10 @@ export const CashCreditPage: React.FC = () => {
       return;
     }
 
-    if (insertedPay && receiveFiles.length > 0) {
-      await uploadPendingAttachments({
+    let uploadWarning: string | null = null;
+    const hadFiles = receiveFiles.length > 0;
+    if (insertedPay && hadFiles) {
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: receiveFiles,
@@ -400,15 +402,24 @@ export const CashCreditPage: React.FC = () => {
         attachmentType: 'payment_screenshot',
         folder: 'payments',
       });
-      setReceiveFiles([]);
+      if (upRes.failed.length > 0) {
+        uploadWarning = `Payment recorded, but ${upRes.failed.length} proof file(s) failed (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). Retry inside the receipt below.`;
+        setReceiveFiles(upRes.failedFiles);
+      } else {
+        setReceiveFiles([]);
+      }
     }
     setSavingPayment(false);
 
     setReceiveCustomer(null);
-    setFeedback({
-      type: 'success',
-      text: `Received ${formatCurrency(amt)} from ${receiveCustomer.name}. Balance & Cash updated (not counted as new sale).`,
-    });
+    if (uploadWarning) {
+      setFeedback({ type: 'error', text: uploadWarning });
+    } else {
+      setFeedback({
+        type: 'success',
+        text: `Received ${formatCurrency(amt)} from ${receiveCustomer.name}. Balance & Cash updated (not counted as new sale).${hadFiles ? ' Proof uploaded permanently.' : ''}`,
+      });
+    }
     await loadAll();
     if (insertedPay) {
       setViewReceiptPayment(insertedPay);

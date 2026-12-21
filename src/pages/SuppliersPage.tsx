@@ -22,7 +22,7 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay, formatNumber } from '../lib/format';
@@ -436,8 +436,10 @@ export const SuppliersPage: React.FC = () => {
       return;
     }
 
-    if (insertedPay && payFiles.length > 0) {
-      await uploadPendingAttachments({
+    let uploadWarning: string | null = null;
+    const hadFiles = payFiles.length > 0;
+    if (insertedPay && hadFiles) {
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: payFiles,
@@ -446,7 +448,12 @@ export const SuppliersPage: React.FC = () => {
         attachmentType: 'payment_screenshot',
         folder: 'payments',
       });
-      setPayFiles([]);
+      if (upRes.failed.length > 0) {
+        uploadWarning = `Payment recorded, but ${upRes.failed.length} proof file(s) failed (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). Retry inside the voucher below.`;
+        setPayFiles(upRes.failedFiles);
+      } else {
+        setPayFiles([]);
+      }
     }
     setSavingPayment(false);
 
@@ -454,10 +461,14 @@ export const SuppliersPage: React.FC = () => {
     setPayBillId('');
     setPayRef('');
     setPayNotes('');
-    setFeedback({
-      type: 'success',
-      text: `Supplier payment of ${formatCurrency(amt)} recorded. Payable balance updated.`,
-    });
+    if (uploadWarning) {
+      setFeedback({ type: 'error', text: uploadWarning });
+    } else {
+      setFeedback({
+        type: 'success',
+        text: `Supplier payment of ${formatCurrency(amt)} recorded. Payable balance updated.${hadFiles ? ' Proof uploaded permanently.' : ''}`,
+      });
+    }
     await loadAll();
     if (insertedPay) {
       setViewSupPayment(insertedPay);

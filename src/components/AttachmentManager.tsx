@@ -1,8 +1,22 @@
-import React, { useEffect, useState } from 'react';
-import { Camera, Download, ExternalLink, Paperclip, Trash2, Upload } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Paperclip,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ATTACHMENTS_BUCKET, getAttachmentSignedUrl, supabase } from '../lib/supabase';
 import type { Tables } from '../types/database';
+import {
+  compressImageIfNeeded,
+  formatFileSize,
+  resolveUploadMimeType,
+  validateAttachmentFile,
+} from './PendingFilePicker';
 
 type AttachmentRow = Tables<'transaction_attachments'>;
 
@@ -30,7 +44,11 @@ export const AttachmentManager: React.FC<AttachmentManagerProps> = ({
   const { shop, user, isOwner } = useAuth();
   const [attachments, setAttachments] = useState<AttachmentRow[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const loadAttachments = async () => {
     if (!shop || !recordId) return;
@@ -60,59 +78,90 @@ export const AttachmentManager: React.FC<AttachmentManagerProps> = ({
   }, [shop?.id, recordId, recordType]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    if (files.length === 0 || !shop) return;
-
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-    for (const file of files) {
-      if (!allowed.includes(file.type)) {
-        setError('Only JPEG, PNG, WebP images and PDF files are allowed.');
-        e.target.value = '';
-        return;
-      }
+    e.preventDefault();
+    e.stopPropagation();
+    const input = e.target;
+    const files = Array.from(input.files ?? []);
+    if (files.length === 0 || !shop) {
+      input.value = '';
+      return;
     }
 
     setUploading(true);
     setError(null);
+    setSuccessMsg(null);
+    let uploadedCount = 0;
+    const errors: string[] = [];
 
-    for (const file of files) {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const filePath = `${shop.id}/${folder}/${recordId}/${Date.now()}-${safeName}`;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const rawFile = files[i];
+        setProgressText(`Uploading ${i + 1}/${files.length}...`);
 
-      const { error: uploadErr } = await supabase.storage
-        .from(ATTACHMENTS_BUCKET)
-        .upload(filePath, file, { contentType: file.type });
+        const validationErr = validateAttachmentFile(rawFile);
+        if (validationErr) {
+          errors.push(validationErr);
+          continue;
+        }
 
-      if (uploadErr) {
-        setError(uploadErr.message);
-        continue;
+        const file = await compressImageIfNeeded(rawFile);
+        const mime = resolveUploadMimeType(file);
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filePath = `${shop.id}/${folder}/${recordId}/${Date.now()}-${i}-${safeName}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from(ATTACHMENTS_BUCKET)
+          .upload(filePath, file, { upsert: false, contentType: mime });
+
+        if (uploadErr) {
+          errors.push(`${file.name}: ${uploadErr.message}`);
+          continue;
+        }
+
+        const { error: insertErr } = await supabase.from('transaction_attachments').insert({
+          shop_id: shop.id,
+          transaction_id: recordType === 'transaction' ? recordId : null,
+          payment_id: recordType === 'payment' ? recordId : null,
+          expense_id: recordType === 'expense' ? recordId : null,
+          attachment_type: attachmentType,
+          file_name: file.name,
+          file_path: filePath,
+          mime_type: mime,
+          file_size: file.size,
+          uploaded_by: user?.id ?? null,
+        });
+
+        if (insertErr) {
+          await supabase.storage.from(ATTACHMENTS_BUCKET).remove([filePath]);
+          errors.push(`${file.name}: ${insertErr.message}`);
+          continue;
+        }
+
+        uploadedCount++;
       }
 
-      const { error: insertErr } = await supabase.from('transaction_attachments').insert({
-        shop_id: shop.id,
-        transaction_id: recordType === 'transaction' ? recordId : null,
-        payment_id: recordType === 'payment' ? recordId : null,
-        expense_id: recordType === 'expense' ? recordId : null,
-        attachment_type: attachmentType,
-        file_name: file.name,
-        file_path: filePath,
-        mime_type: file.type,
-        file_size: file.size,
-        uploaded_by: user?.id ?? null,
-      });
-
-      if (insertErr) {
-        setError(insertErr.message);
+      if (uploadedCount > 0) {
+        setSuccessMsg(
+          `Uploaded ${uploadedCount} file${uploadedCount === 1 ? '' : 's'} permanently.`
+        );
       }
+      if (errors.length > 0) {
+        setError(errors.join(' | '));
+      }
+
+      await loadAttachments();
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed unexpectedly.');
+    } finally {
+      setUploading(false);
+      setProgressText(null);
+      input.value = '';
     }
-
-    await loadAttachments();
-    onChanged?.();
-    setUploading(false);
-    e.target.value = '';
   };
 
   const handleOpen = async (att: AttachmentRow) => {
+    setError(null);
     const url = await getAttachmentSignedUrl(att.file_path, 600);
     if (!url) {
       setError('Could not generate private signed URL.');
@@ -122,6 +171,7 @@ export const AttachmentManager: React.FC<AttachmentManagerProps> = ({
   };
 
   const handleDownload = async (att: AttachmentRow) => {
+    setError(null);
     const url = await getAttachmentSignedUrl(att.file_path, 600);
     if (!url) {
       setError('Could not generate download link.');
@@ -154,47 +204,91 @@ export const AttachmentManager: React.FC<AttachmentManagerProps> = ({
     if (delErr) {
       setError(delErr.message);
     } else {
+      setSuccessMsg(`Deleted "${att.file_name}".`);
       await loadAttachments();
       onChanged?.();
     }
   };
 
   return (
-    <div className="no-print border border-slate-200 rounded-xl p-3.5 bg-slate-50 space-y-2.5">
+    <div
+      className="no-print border border-slate-200 rounded-xl p-3.5 bg-slate-50 space-y-2.5"
+      onClick={(e) => e.stopPropagation()}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-navy-900 flex items-center gap-1.5 uppercase tracking-wide">
           <Paperclip className="w-3.5 h-3.5 text-gold-600" />
           Original Bill Attachments ({attachments.length})
         </span>
         <div className="flex flex-wrap gap-2">
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gold-500 hover:bg-gold-600 text-navy-950 text-xs font-bold cursor-pointer">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="sr-only"
+            tabIndex={-1}
+            disabled={uploading}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => void handleUpload(e)}
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              cameraInputRef.current?.click();
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-gold-500 hover:bg-gold-600 text-navy-950 text-xs font-bold select-none ${
+              uploading ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+            }`}
+          >
             <Camera className="w-3.5 h-3.5" />
-            {uploading ? 'Uploading...' : 'Camera'}
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              disabled={uploading}
-              onChange={(e) => void handleUpload(e)}
-            />
-          </label>
-          <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold cursor-pointer">
+            {progressText ?? 'Camera'}
+          </button>
+
+          <input
+            ref={galleryInputRef}
+            type="file"
+            multiple
+            accept="image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,.jpg,.jpeg,.png,.webp,.heic,.pdf"
+            className="sr-only"
+            tabIndex={-1}
+            disabled={uploading}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => void handleUpload(e)}
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              galleryInputRef.current?.click();
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold select-none ${
+              uploading ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+            }`}
+          >
             <Upload className="w-3.5 h-3.5 text-gold-400" />
-            {uploading ? 'Uploading...' : 'Upload Image / PDF'}
-            <input
-              type="file"
-              multiple
-              accept="image/jpeg,image/png,image/webp,application/pdf"
-              className="hidden"
-              disabled={uploading}
-              onChange={(e) => void handleUpload(e)}
-            />
-          </label>
+            {progressText ?? 'Upload Image / PDF'}
+          </button>
         </div>
       </div>
 
-      {error && <div className="text-xs text-red-600">{error}</div>}
+      {successMsg && (
+        <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+          {error}
+        </div>
+      )}
 
       {attachments.length === 0 ? (
         <p className="text-xs text-slate-500">
@@ -215,6 +309,11 @@ export const AttachmentManager: React.FC<AttachmentManagerProps> = ({
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{att.file_name}</span>
+                {att.file_size ? (
+                  <span className="text-[10px] text-slate-400 shrink-0">
+                    ({formatFileSize(att.file_size)})
+                  </span>
+                ) : null}
               </button>
               <div className="flex items-center gap-2 shrink-0">
                 <button

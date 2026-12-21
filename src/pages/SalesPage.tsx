@@ -14,7 +14,7 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DescriptionCell } from '../components/DescriptionCell';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { SimpleCalculator } from '../components/SimpleCalculator';
 import { useAuth } from '../context/AuthContext';
@@ -546,8 +546,9 @@ export const SalesPage: React.FC = () => {
       return;
     }
 
+    let uploadWarning: string | null = null;
     if (pendingFiles.length > 0) {
-      await uploadPendingAttachments({
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: pendingFiles,
@@ -556,9 +557,20 @@ export const SalesPage: React.FC = () => {
         attachmentType: 'sale_bill',
         folder: 'sales',
       });
-      setPendingFiles([]);
+      if (upRes.failed.length > 0) {
+        uploadWarning = `Sale saved, but ${upRes.failed.length} attachment(s) failed to upload (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). You can retry uploading inside the bill below.`;
+        setPendingFiles(upRes.failedFiles);
+      } else {
+        setPendingFiles([]);
+      }
     }
     setSaving(false);
+
+    if (uploadWarning) {
+      setFeedback({ type: 'error', text: uploadWarning });
+    } else if (pendingFiles.length > 0) {
+      setFeedback({ type: 'success', text: 'Sale bill and attachment(s) saved permanently.' });
+    }
 
     setModalOpen(false);
     await loadAll();

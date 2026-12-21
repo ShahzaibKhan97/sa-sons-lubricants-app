@@ -3,7 +3,7 @@ import { Paperclip, Plus, Trash2, Wallet, X } from 'lucide-react';
 import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
-import { PendingFilePicker, uploadPendingAttachments } from '../components/PendingFilePicker';
+import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -122,8 +122,10 @@ export const ExpensesPage: React.FC = () => {
       return;
     }
 
-    if (createdExp && pendingFiles.length > 0) {
-      await uploadPendingAttachments({
+    let uploadWarning: string | null = null;
+    const hadFiles = pendingFiles.length > 0;
+    if (createdExp && hadFiles) {
+      const upRes = await uploadPendingAttachmentsDetailed({
         shopId: shop.id,
         userId: user?.id ?? null,
         files: pendingFiles,
@@ -132,15 +134,27 @@ export const ExpensesPage: React.FC = () => {
         attachmentType: 'expense_receipt',
         folder: 'expenses',
       });
-      setPendingFiles([]);
+      if (upRes.failed.length > 0) {
+        uploadWarning = `Expense saved, but ${upRes.failed.length} receipt(s) failed (${upRes.failed.map((f) => `${f.fileName}: ${f.error}`).join('; ')}). Retry inside the receipt popup below.`;
+        setPendingFiles(upRes.failedFiles);
+      } else {
+        setPendingFiles([]);
+      }
     }
 
     setAmount('');
     setDescription('');
     setModalOpen(false);
-    setFeedback({ type: 'success', text: 'Expense added and deducted from net profit. Receipt saved.' });
+    if (uploadWarning) {
+      setFeedback({ type: 'error', text: uploadWarning });
+    } else {
+      setFeedback({
+        type: 'success',
+        text: `Expense added and deducted from net profit.${hadFiles ? ' Receipt uploaded permanently.' : ''}`,
+      });
+    }
     await loadAll();
-    if (createdExp && pendingFiles.length === 0) {
+    if (createdExp && (uploadWarning || !hadFiles)) {
       setReceiptExpense(createdExp);
     }
   };
