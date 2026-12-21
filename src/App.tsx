@@ -14,6 +14,7 @@ import { InventoryPage } from './pages/InventoryPage';
 import { LedgersPage } from './pages/LedgersPage';
 import { LoginPage } from './pages/LoginPage';
 import { PurchasesPage } from './pages/PurchasesPage';
+import { RateListPage } from './pages/RateListPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SalesPage } from './pages/SalesPage';
 import { SalesReturnPage } from './pages/SalesReturnPage';
@@ -109,6 +110,7 @@ const AppRoutes: React.FC = () => {
         />
         <Route path="/expenses" element={<ExpensesPage />} />
         <Route path="/demand" element={<DemandPage />} />
+        <Route path="/rate-list" element={<RateListPage />} />
         <Route
           path="/reports"
           element={

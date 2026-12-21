@@ -89,6 +89,10 @@
   tr {
     break-inside: avoid;
   }
+
+  .rate-table-desktop {
+    display: block !important;
+  }
 }
 
 .print-only {
