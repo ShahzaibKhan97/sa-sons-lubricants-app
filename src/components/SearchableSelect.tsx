@@ -45,7 +45,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   }, [selectedOption?.label, value]);
 
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
         // Restore selected label if user typed without picking
@@ -53,7 +53,11 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
   }, [selectedOption?.label]);
 
   const filtered = useMemo(() => {
@@ -87,6 +91,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
           type="text"
           value={query}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
@@ -124,7 +129,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       </div>
 
       {open && (
-        <div className="absolute z-40 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl divide-y divide-slate-100">
+        <div className="absolute z-50 mt-1 w-full max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl divide-y divide-slate-100">
           {filtered.length === 0 ? (
             <div className="px-3 py-2.5 text-xs text-slate-500 text-center">{emptyText}</div>
           ) : (

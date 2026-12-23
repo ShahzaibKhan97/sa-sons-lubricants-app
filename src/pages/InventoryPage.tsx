@@ -40,7 +40,7 @@ export const InventoryPage: React.FC = () => {
   const [baseUnitId, setBaseUnitId] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('0');
   const [salePrice, setSalePrice] = useState('0');
-  const [openingStock, setOpeningStock] = useState('0');
+  const [openingStock, setOpeningStock] = useState('');
   const [minimumStock, setMinimumStock] = useState('5');
   const [saving, setSaving] = useState(false);
 
@@ -153,7 +153,7 @@ export const InventoryPage: React.FC = () => {
     setBaseUnitId(litreUnit?.id ?? units[0]?.id ?? '');
     setPurchasePrice('0');
     setSalePrice('0');
-    setOpeningStock('0');
+    setOpeningStock('');
     setMinimumStock('5');
     setFeedback(null);
     setProductModalOpen(true);
@@ -661,6 +661,7 @@ export const InventoryPage: React.FC = () => {
                     type="number"
                     step="any"
                     min="0"
+                    placeholder="Enter Quantity"
                     value={openingStock}
                     onChange={(e) => setOpeningStock(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500"
@@ -760,7 +761,7 @@ export const InventoryPage: React.FC = () => {
                   required
                   value={adjustQty}
                   onChange={(e) => setAdjustQty(e.target.value)}
-                  placeholder="Enter quantity"
+                  placeholder="Enter Quantity"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500"
                 />
               </div>
@@ -879,7 +880,7 @@ export const InventoryPage: React.FC = () => {
                         setBatchTotalAmount(String(Number((q * Number(batchRatePerUnit)).toFixed(2))));
                       }
                     }}
-                    placeholder="e.g., 200"
+                    placeholder="Enter Quantity"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
                   />
                 </div>

@@ -52,7 +52,7 @@ export const SalesReturnPage: React.FC = () => {
   const [productId, setProductId] = useState('');
   const [unitId, setUnitId] = useState('');
   const [batchId, setBatchId] = useState('');
-  const [returnedQty, setReturnedQty] = useState('1');
+  const [returnedQty, setReturnedQty] = useState('');
   const [originalSellingPrice, setOriginalSellingPrice] = useState('0');
   const [originalPurchaseCost, setOriginalPurchaseCost] = useState('0');
   const [refundAmount, setRefundAmount] = useState('0');
@@ -198,9 +198,9 @@ export const SalesReturnPage: React.FC = () => {
       const firstItem = bItems[0];
       setProductId(firstItem.product_id);
       setUnitId(firstItem.unit_id);
-      setReturnedQty(String(firstItem.quantity));
+      setReturnedQty('');
       setOriginalSellingPrice(String(firstItem.unit_price));
-      setRefundAmount(String(firstItem.line_total));
+      setRefundAmount('');
 
       const fifoCost = fifoItemCosts.get(firstItem.id);
       if (fifoCost && fifoCost.batchesUsed.length > 0) {
@@ -263,7 +263,7 @@ export const SalesReturnPage: React.FC = () => {
     setProductId('');
     setUnitId('');
     setBatchId('');
-    setReturnedQty('1');
+    setReturnedQty('');
     setOriginalSellingPrice('0');
     setOriginalPurchaseCost('0');
     setRefundAmount('0');
@@ -744,6 +744,7 @@ export const SalesReturnPage: React.FC = () => {
                         step="any"
                         min="0.0001"
                         required
+                        placeholder="Enter Quantity"
                         value={returnedQty}
                         onChange={(e) => {
                           const qStr = e.target.value;

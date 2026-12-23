@@ -3,6 +3,7 @@ import { Paperclip, Plus, Trash2, Wallet, X } from 'lucide-react';
 import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -473,9 +474,9 @@ export const CashBookPage: React.FC = () => {
 
       {/* ADD EXPENSE MODAL */}
       {expModalOpen && (
-        <div className="no-print fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 bg-navy-900 text-white flex items-center justify-between">
+        <div className="no-print fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-visible my-auto">
+            <div className="px-5 py-4 bg-navy-900 text-white flex items-center justify-between rounded-t-2xl">
               <h3 className="font-bold">Record Shop Expense</h3>
               <button
                 type="button"
@@ -488,18 +489,17 @@ export const CashBookPage: React.FC = () => {
             <form onSubmit={handleSaveExpense} className="p-5 space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Category *</label>
-                <select
+                <SearchableSelect
                   required
                   value={expCatId}
-                  onChange={(e) => setExpCatId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                >
-                  {expenseCats.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setExpCatId}
+                  placeholder="Select Category..."
+                  emptyText="No expense categories found."
+                  options={expenseCats.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                  }))}
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

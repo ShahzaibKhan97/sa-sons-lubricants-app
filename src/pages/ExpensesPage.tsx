@@ -4,6 +4,7 @@ import { AttachmentManager } from '../components/AttachmentManager';
 import { BusinessHeader } from '../components/BusinessHeader';
 import { DocumentActionsBar } from '../components/DocumentActionsBar';
 import { PendingFilePicker, uploadPendingAttachmentsDetailed } from '../components/PendingFilePicker';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatDateDisplay } from '../lib/format';
 import { supabase } from '../lib/supabase';
@@ -51,7 +52,25 @@ export const ExpensesPage: React.FC = () => {
         .order('name', { ascending: true }),
     ]);
     setExpenses(expRes.data ?? []);
-    const cats = catRes.data ?? [];
+    let cats = catRes.data ?? [];
+    if (catRes.error) {
+      setFeedback({ type: 'error', text: `Could not load expense categories: ${catRes.error.message}` });
+    } else if (cats.length === 0) {
+      const defaults = ['Food', 'Tea', 'Petrol', 'Transportation', 'Shop Expenses', 'Other'];
+      const { error: seedErr } = await supabase
+        .from('expense_categories')
+        .insert(defaults.map((name) => ({ shop_id: shop.id, name })));
+      if (!seedErr) {
+        const { data: seeded } = await supabase
+          .from('expense_categories')
+          .select('*')
+          .eq('shop_id', shop.id)
+          .order('name', { ascending: true });
+        cats = seeded ?? cats;
+      } else {
+        setFeedback({ type: 'error', text: `No expense categories found: ${seedErr.message}` });
+      }
+    }
     setCategories(cats);
     if (!categoryId && cats.length > 0) {
       setCategoryId(cats[0].id);
@@ -321,9 +340,9 @@ export const ExpensesPage: React.FC = () => {
 
       {/* Add Expense Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
-            <div className="bg-navy-900 text-white px-5 py-4 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-visible my-auto">
+            <div className="bg-navy-900 text-white px-5 py-4 flex items-center justify-between rounded-t-2xl">
               <div className="flex items-center gap-2 font-bold">
                 <Wallet className="w-4 h-4 text-gold-400" />
                 <span>Add Daily Expense</span>
@@ -341,18 +360,17 @@ export const ExpensesPage: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Category *
                 </label>
-                <select
-                  value={categoryId}
-                  onChange={(e) => setCategoryId(e.target.value)}
+                <SearchableSelect
                   required
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  value={categoryId}
+                  onChange={setCategoryId}
+                  placeholder="Select Category..."
+                  emptyText="No expense categories found."
+                  options={categories.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                  }))}
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

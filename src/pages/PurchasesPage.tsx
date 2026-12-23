@@ -188,7 +188,7 @@ export const PurchasesPage: React.FC = () => {
     key: crypto.randomUUID(),
     product_id: '',
     unit_id: '',
-    quantity: '1',
+    quantity: '',
     unit_price: '0',
     line_discount: '0',
   });
@@ -810,6 +810,8 @@ export const PurchasesPage: React.FC = () => {
                           type="number"
                           step="any"
                           min="0.001"
+                          required
+                          placeholder="Enter Quantity"
                           value={line.quantity}
                           onChange={(e) =>
                             setLines((prev) =>

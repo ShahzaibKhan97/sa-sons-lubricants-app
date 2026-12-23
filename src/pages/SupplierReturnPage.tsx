@@ -49,7 +49,7 @@ export const SupplierReturnPage: React.FC = () => {
   const [productId, setProductId] = useState('');
   const [unitId, setUnitId] = useState('');
   const [batchId, setBatchId] = useState('');
-  const [returnedQty, setReturnedQty] = useState('1');
+  const [returnedQty, setReturnedQty] = useState('');
   const [originalPurchaseRate, setOriginalPurchaseRate] = useState('0');
   const [returnAmount, setReturnAmount] = useState('0');
   const [paymentAdjustment, setPaymentAdjustment] = useState<'reduce_payable' | 'cash_refund'>('reduce_payable');
@@ -180,9 +180,9 @@ export const SupplierReturnPage: React.FC = () => {
       setProductId(first.product_id);
       setUnitId(first.unit_id);
       setBatchId(first.id); // Purchase item ID IS the batchId in fifoUtils!
-      setReturnedQty('1');
+      setReturnedQty('');
       setOriginalPurchaseRate(String(first.unit_price));
-      setReturnAmount(String(first.unit_price));
+      setReturnAmount('');
     }
   };
 
@@ -219,7 +219,7 @@ export const SupplierReturnPage: React.FC = () => {
     setProductId('');
     setUnitId('');
     setBatchId('');
-    setReturnedQty('1');
+    setReturnedQty('');
     setOriginalPurchaseRate('0');
     setReturnAmount('0');
     setPaymentAdjustment('reduce_payable');
@@ -659,6 +659,7 @@ export const SupplierReturnPage: React.FC = () => {
                     step="any"
                     min="0.0001"
                     required
+                    placeholder="Enter Quantity"
                     value={returnedQty}
                     onChange={(e) => {
                       const qStr = e.target.value;

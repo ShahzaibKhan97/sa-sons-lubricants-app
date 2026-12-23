@@ -2,22 +2,33 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 
 /**
- * Normalizes a phone/WhatsApp number for wa.me links.
- * Converts Pakistani local 03xx... numbers to 923xx... while preserving explicit country codes.
+ * Normalizes a phone/WhatsApp number into international digits (no `+`, spaces, or dashes).
+ * Examples:
+ * - "0300-1234567" -> "923001234567"
+ * - "+92 300 1234567" -> "923001234567"
+ * - "0092 300 1234567" -> "923001234567"
+ * - "3001234567" (10 digits starting with 3) -> "923001234567"
+ * - "+92 0300 1234567" (accidental trunk 0) -> "923001234567"
  */
 export function normalizeWhatsAppDigits(rawPhone: string | null | undefined): string {
   if (!rawPhone) return '';
-  let digits = rawPhone.replace(/[^\d+]/g, '');
-  if (digits.startsWith('+')) {
-    digits = digits.slice(1);
-  }
+  let digits = rawPhone.replace(/\D/g, '');
   if (digits.startsWith('00')) {
     digits = digits.slice(2);
   }
-  if (digits.startsWith('0') && digits.length === 11) {
+  if (digits.startsWith('920') && digits.length === 13) {
+    digits = `92${digits.slice(3)}`;
+  } else if (digits.startsWith('0') && digits.length === 11) {
     digits = `92${digits.slice(1)}`;
+  } else if (digits.startsWith('3') && digits.length === 10) {
+    digits = `92${digits}`;
   }
-  return digits.replace(/\D/g, '');
+  return digits;
+}
+
+export function formatWhatsAppDisplay(rawPhone: string | null | undefined): string {
+  const digits = normalizeWhatsAppDigits(rawPhone);
+  return digits.length >= 10 ? `+${digits}` : '';
 }
 
 export function buildWhatsAppShareUrl(rawPhone: string | null | undefined, message: string): string {
