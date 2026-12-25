@@ -911,6 +911,7 @@ export const SalesReturnPage: React.FC = () => {
                 targetRef={receiptRef}
                 fileName={`Sales-Return-${viewReturn.returnNumber}`}
                 recipientName={viewReturn.customerName}
+                directAttachmentPaths={viewReturn.attachmentPath ? [viewReturn.attachmentPath] : []}
                 recipientPhone={
                   viewReturn.customerId
                     ? customerMap.get(viewReturn.customerId)?.whatsapp_number ||

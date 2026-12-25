@@ -525,6 +525,8 @@ export const CustomerProfileModal: React.FC<CustomerProfileModalProps> = ({
                     <DocumentActionsBar
                       targetRef={billPrintRef}
                       fileName={`Bill-${viewBill.invoice_number}`}
+                      attachmentRecordType="transaction"
+                      attachmentRecordId={viewBill.id}
                       recipientName={customer.name}
                       recipientPhone={customer.whatsapp_number || customer.phone}
                       whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\nBill #: ${viewBill.invoice_number}\nCustomer: ${customer.name}\nDate: ${formatDateDisplay(viewBill.transaction_date)}\nPrevious Pending: ${formatCurrency(bd.previousPending)}\nToday's Bill: ${formatCurrency(bd.todayBill)}\nPaid Today: ${formatCurrency(bd.paidToday)}\n*Total Outstanding: ${formatCurrency(bd.totalOutstanding)}*`}

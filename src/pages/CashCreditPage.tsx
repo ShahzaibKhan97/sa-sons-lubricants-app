@@ -1091,6 +1091,8 @@ export const CashCreditPage: React.FC = () => {
                     <DocumentActionsBar
                       targetRef={receiptPrintRef}
                       fileName={`Receipt-${rcptNo}`}
+                      attachmentRecordType="payment"
+                      attachmentRecordId={viewReceiptPayment.id}
                       recipientName={cust?.name || 'Customer'}
                       recipientPhone={cust?.whatsapp_number || cust?.phone}
                       whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'} — Payment Receipt*\nReceipt #: ${rcptNo}\nCustomer: ${cust?.name || 'Customer'}\nDate: ${formatDateDisplay(viewReceiptPayment.payment_date)}\nAmount Received: ${formatCurrency(viewReceiptPayment.amount)}\nMethod: ${viewReceiptPayment.payment_method.replace('_', ' ')}\nRemaining Balance: ${formatCurrency(remBal)}`}

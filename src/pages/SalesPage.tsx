@@ -1103,7 +1103,7 @@ export const SalesPage: React.FC = () => {
                             required
                             value={line.product_id}
                             onChange={(val) => handleProductChange(line.key, val)}
-                            placeholder="Search product..."
+                            placeholder="Search Product"
                             options={products.map((p) => ({
                               value: p.id ?? '',
                               label: p.name ?? '',
@@ -1317,6 +1317,8 @@ export const SalesPage: React.FC = () => {
                 <DocumentActionsBar
                   targetRef={billPrintRef}
                   fileName={`Bill-${viewTx.invoice_number}`}
+                  attachmentRecordType="transaction"
+                  attachmentRecordId={viewTx.id}
                   recipientName={viewParty?.name || viewTx.customer_name || 'Customer'}
                   recipientPhone={viewParty?.whatsapp_number || viewParty?.phone}
                   whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\nBill #: ${viewTx.invoice_number}\nDate: ${formatDateDisplay(viewTx.transaction_date)}\n${viewTx.party_id ? `Previous Pending: ${formatCurrency(viewBreakdown.previousPending)}\n` : ''}Today's Bill: ${formatCurrency(viewBreakdown.todayBill)}\nPaid Today: ${formatCurrency(viewBreakdown.paidToday)}\nRemaining Today: ${formatCurrency(viewBreakdown.remainingToday)}\n*Total Outstanding Balance: ${formatCurrency(viewBreakdown.totalOutstanding)}*`}

@@ -223,9 +223,6 @@ export const SuppliersPage: React.FC = () => {
     if (!selectedSupplierId && supList.length > 0) {
       setSelectedSupplierId(supList[0].id);
     }
-    if (!paySupplierId && supList.length > 0) {
-      setPaySupplierId(supList[0].id);
-    }
     setLoading(false);
   };
 
@@ -1154,7 +1151,7 @@ export const SuppliersPage: React.FC = () => {
                     setPaySupplierId(val);
                     setPayBillId('');
                   }}
-                  placeholder="Search supplier..."
+                  placeholder="Search Supplier"
                   options={suppliers.map((s) => ({
                     value: s.id,
                     label: s.name,
@@ -1510,7 +1507,7 @@ export const SuppliersPage: React.FC = () => {
                 <SearchableSelect
                   value={activeSupplier?.id ?? ''}
                   onChange={(val) => setSelectedSupplierId(val)}
-                  placeholder="Search supplier..."
+                  placeholder="Search Supplier"
                   options={suppliers.map((s) => ({
                     value: s.id,
                     label: s.name,
@@ -1804,6 +1801,8 @@ export const SuppliersPage: React.FC = () => {
                     <DocumentActionsBar
                       targetRef={payReceiptRef}
                       fileName={`Supplier-Payment-${sup?.name || 'Supplier'}-${viewSupPayment.payment_date}`}
+                      attachmentRecordType="payment"
+                      attachmentRecordId={viewSupPayment.id}
                       recipientName={sup?.name || 'Supplier'}
                       recipientPhone={sup?.whatsapp_number || sup?.phone}
                       whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'} — Supplier Payment Voucher*\nSupplier: ${sup?.name || 'Supplier'}\nDate: ${formatDateDisplay(viewSupPayment.payment_date)}\nAmount Paid: ${formatCurrency(viewSupPayment.amount)}\nMethod: ${viewSupPayment.payment_method.replace('_', ' ')}\n${viewSupPayment.reference_number ? `Ref #: ${viewSupPayment.reference_number}\n` : ''}Remaining Payable: ${formatCurrency(remPay)}`}

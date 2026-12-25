@@ -212,7 +212,7 @@ export const SupplierReturnPage: React.FC = () => {
   };
 
   const openNewReturn = () => {
-    setSupplierId(suppliers[0]?.id ?? '');
+    setSupplierId('');
     setOriginalBillId('');
     setOriginalBillNumber('');
     setOriginalPurchaseDate('');
@@ -540,7 +540,7 @@ export const SupplierReturnPage: React.FC = () => {
                     required
                     value={supplierId}
                     onChange={setSupplierId}
-                    placeholder="Search supplier..."
+                    placeholder="Search Supplier"
                     options={suppliers.map((s) => ({
                       value: s.id,
                       label: s.name,
@@ -619,7 +619,7 @@ export const SupplierReturnPage: React.FC = () => {
                     required
                     value={productId}
                     onChange={handleProductSelect}
-                    placeholder="Search product..."
+                    placeholder="Search Product"
                     options={products.map((p) => ({
                       value: p.id ?? '',
                       label: p.name ?? '',
@@ -803,6 +803,7 @@ export const SupplierReturnPage: React.FC = () => {
                 targetRef={receiptRef}
                 fileName={`Supplier-Return-${viewReturn.returnNumber}`}
                 recipientName={viewReturn.supplierName}
+                directAttachmentPaths={viewReturn.attachmentPath ? [viewReturn.attachmentPath] : []}
                 recipientPhone={
                   viewReturn.supplierId
                     ? supplierMap.get(viewReturn.supplierId)?.whatsapp_number ||

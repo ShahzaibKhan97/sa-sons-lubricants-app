@@ -121,10 +121,7 @@ export const PaymentsPage: React.FC = () => {
 
   const openNewPayment = (type: 'received' | 'paid') => {
     setPaymentType(type);
-    const list = parties.filter((p) =>
-      (type === 'received' ? ['customer', 'both'] : ['supplier', 'both']).includes(p.party_type)
-    );
-    setPartyId(list[0]?.id ?? '');
+    setPartyId('');
     setTransactionId('');
     setPaymentMethod('cash');
     setAmount('');
@@ -398,7 +395,7 @@ export const PaymentsPage: React.FC = () => {
                     label: p.name,
                     subLabel: p.phone || undefined,
                   }))}
-                  placeholder={paymentType === 'received' ? 'Search customer...' : 'Search supplier...'}
+                  placeholder={paymentType === 'received' ? 'Search Customer' : 'Search Supplier'}
                   emptyText="No eligible parties found"
                 />
               </div>
@@ -542,6 +539,8 @@ export const PaymentsPage: React.FC = () => {
                   whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\n${
                     viewPayment.payment_type === 'received' ? 'Payment Receipt' : 'Payment Voucher'
                   }\nParty: ${viewParty?.name || 'Party'}\nDate: ${formatDateDisplay(viewPayment.payment_date)}\nAmount: *${formatCurrency(viewPayment.amount)}*\nMethod: ${viewPayment.payment_method.replace('_', ' ')}`}
+                  attachmentRecordType="payment"
+                  attachmentRecordId={viewPayment.id}
                   recipientName={viewParty?.name}
                   recipientPhone={viewParty?.whatsapp_number || viewParty?.phone}
                 />

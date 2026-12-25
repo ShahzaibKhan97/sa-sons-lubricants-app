@@ -195,7 +195,7 @@ export const PurchasesPage: React.FC = () => {
 
   const openNewPurchase = () => {
     setEditingTx(null);
-    setPartyId(suppliers[0]?.id ?? '');
+    setPartyId('');
     setTxDate(new Date().toISOString().slice(0, 10));
     setTxTime(new Date().toTimeString().slice(0, 5));
     setDueDate('');
@@ -653,7 +653,7 @@ export const PurchasesPage: React.FC = () => {
                     required
                     value={partyId}
                     onChange={(val) => setPartyId(val)}
-                    placeholder="Search supplier..."
+                    placeholder="Search Supplier"
                     options={suppliers.map((s) => ({
                       value: s.id,
                       label: s.name,
@@ -764,7 +764,7 @@ export const PurchasesPage: React.FC = () => {
                               )
                             );
                           }}
-                          placeholder="Search product..."
+                          placeholder="Search Product"
                           options={products.map((p) => ({
                             value: p.id ?? '',
                             label: p.name ?? '',
@@ -1018,6 +1018,8 @@ export const PurchasesPage: React.FC = () => {
                   targetRef={printRef}
                   fileName={viewTx.invoice_number}
                   whatsAppMessage={`*${shop?.name || 'S A & Sons Lubricants'}*\nPurchase: ${viewTx.invoice_number}\nSupplier: ${viewSupplier?.name || 'Supplier'}\nDate: ${formatDateDisplay(viewTx.transaction_date)}\nTotal: ${formatCurrency(viewTx.total_amount)}`}
+                  attachmentRecordType="transaction"
+                  attachmentRecordId={viewTx.id}
                   recipientName={viewSupplier?.name}
                   recipientPhone={viewSupplier?.whatsapp_number || viewSupplier?.phone}
                 />

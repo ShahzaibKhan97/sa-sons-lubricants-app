@@ -272,7 +272,7 @@ export const InventoryPage: React.FC = () => {
   };
 
   const openAddBatchModal = (preselectProduct?: StockRow) => {
-    const p = preselectProduct ?? products[0];
+    const p = preselectProduct;
     setBatchProductId(p?.id ?? '');
     setBatchUnitId(p?.base_unit_id ?? '');
     setBatchQty('');
@@ -600,7 +600,7 @@ export const InventoryPage: React.FC = () => {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Havoline 4T Oil"
+                  placeholder="Enter Product Name"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-gold-500"
                 />
               </div>
@@ -849,7 +849,7 @@ export const InventoryPage: React.FC = () => {
                     const p = products.find((x) => x.id === pid);
                     if (p?.base_unit_id) setBatchUnitId(p.base_unit_id);
                   }}
-                  placeholder="Search product..."
+                  placeholder="Enter Product Name"
                   options={products.map((p) => ({
                     value: p.id ?? '',
                     label: p.name ?? '',
@@ -999,7 +999,7 @@ export const InventoryPage: React.FC = () => {
                 <SearchableSelect
                   value={batchSupplierId}
                   onChange={(val) => setBatchSupplierId(val)}
-                  placeholder="Search supplier (optional)..."
+                  placeholder="Search Supplier (Optional)"
                   options={suppliers.map((s) => ({
                     value: s.id,
                     label: s.name,
